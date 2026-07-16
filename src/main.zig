@@ -265,6 +265,7 @@ comptime {
     _ = @import("remote_protocol.zig");
     _ = @import("remote_provision.zig");
     _ = @import("git_credentials.zig");
+    _ = @import("command_runner.zig");
 }
 
 test "simple test" {
