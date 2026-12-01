@@ -354,8 +354,13 @@ fn connectSocket(allocator: std.mem.Allocator, host: []const u8, port: u16) !c_i
             }
             var socket_error: c_int = 0;
             var size: c.socklen_t = @sizeOf(c_int);
-            if (c.getsockopt(socket, c.SOL_SOCKET, c.SO_ERROR, &socket_error, &size) != 0 or socket_error != 0) {
-                reason = @tagName(@as(std.posix.E, @fromBackingInt(@intCast(socket_error))));
+            const sockopt_rc = c.getsockopt(socket, c.SOL_SOCKET, c.SO_ERROR, &socket_error, &size);
+            if (sockopt_rc != 0) {
+                reason = @tagName(std.posix.errno(sockopt_rc));
+                continue;
+            }
+            if (socket_error != 0) {
+                reason = if (std.enums.fromInt(std.posix.E, socket_error)) |e| @tagName(e) else "unknown socket error";
                 continue;
             }
         }
