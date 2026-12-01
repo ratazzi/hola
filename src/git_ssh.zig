@@ -5,7 +5,7 @@ const std = @import("std");
 const ssh_config = @import("ssh_config.zig");
 const global_io = @import("global_io.zig");
 const git_credentials = @import("git_credentials.zig");
-const libc = @cImport(@cInclude("stdlib.h"));
+const libc = @import("c_posix");
 
 pub const Credentials = git_credentials.Credentials;
 const AGENT_VARIABLE = "SSH_AUTH_SOCK";
@@ -151,10 +151,10 @@ pub const AgentOverride = struct {
     pub fn apply(allocator: std.mem.Allocator, config: ssh_config.HostConfig) !AgentOverride {
         var override = AgentOverride{ .allocator = allocator };
         if (config.identity_agent == null and !config.agent_disabled) return override;
-        if (libc.getenv(AGENT_VARIABLE)) |current| override.previous = try allocator.dupeZ(u8, std.mem.span(current));
+        if (libc.getenv(AGENT_VARIABLE)) |current| override.previous = try allocator.dupeSentinel(u8, std.mem.span(current), 0);
         errdefer if (override.previous) |value| allocator.free(value);
         if (config.identity_agent) |socket| {
-            const value = try allocator.dupeZ(u8, socket);
+            const value = try allocator.dupeSentinel(u8, socket, 0);
             defer allocator.free(value);
             if (libc.setenv(AGENT_VARIABLE, value, 1) != 0) return error.EnvironmentUpdateFailed;
         } else {
@@ -303,7 +303,7 @@ test "credentialsFromConfig maps IdentityAgent none and IdentityFile onto the ca
 }
 
 test "AgentOverride points SSH_AUTH_SOCK at the configured agent and restores it" {
-    const original: ?[:0]u8 = if (libc.getenv(AGENT_VARIABLE)) |value| try testing.allocator.dupeZ(u8, std.mem.span(value)) else null;
+    const original: ?[:0]u8 = if (libc.getenv(AGENT_VARIABLE)) |value| try testing.allocator.dupeSentinel(u8, std.mem.span(value), 0) else null;
     defer if (original) |value| testing.allocator.free(value);
     defer if (original) |value| {
         _ = libc.setenv(AGENT_VARIABLE, value, 1);

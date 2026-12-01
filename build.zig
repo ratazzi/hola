@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const Translator = @import("translate_c").Translator;
 
 // Although this function looks imperative, it does not perform the build
 // directly and instead it mutates the build graph (`b`) that will be then
@@ -39,8 +40,8 @@ pub fn build(b: *std.Build) !void {
         .target = target,
         .optimize = optimize,
     });
-    const deps_path = hola_deps_dep.path(".").getPath(b);
-    const final_mruby_path = mruby_path_option orelse b.fmt("{s}/mruby", .{deps_path});
+    const deps_path = hola_deps_dep.path(".");
+    const final_mruby_path: std.Build.LazyPath = if (mruby_path_option) |p| .{ .cwd_relative = p } else deps_path.path(b, "mruby");
     const final_libgit2_path = deps_path;
 
     const clap_dep = b.dependency("clap", .{
@@ -74,20 +75,7 @@ pub fn build(b: *std.Build) !void {
     const is_nightly = b.option(bool, "nightly", "Build as nightly version") orelse false;
     options.addOption(bool, "is_nightly", is_nightly);
 
-    // Read version from build.zig.zon by parsing the file
-    const version = blk: {
-        const build_zig_zon = @embedFile("build.zig.zon") ++ "";
-        var buffer: [10 * build_zig_zon.len]u8 = undefined;
-        var fba = std.heap.FixedBufferAllocator.init(&buffer);
-        const parsed = std.zon.parse.fromSliceAlloc(
-            struct { version: []const u8 },
-            fba.allocator(),
-            build_zig_zon[0.. :0],
-            null,
-            .{ .ignore_unknown_fields = true },
-        ) catch break :blk "0.0.0";
-        break :blk parsed.version;
-    };
+    const version: []const u8 = @import("build.zig.zon").version;
     options.addOption([]const u8, "version", version);
 
     // Get git commit hash
@@ -122,10 +110,10 @@ pub fn build(b: *std.Build) !void {
     }
 
     // Add mruby header file path
-    exe.root_module.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include", .{final_mruby_path}) });
+    exe.root_module.addIncludePath(final_mruby_path.path(b, "include"));
 
     // Link mruby static library directly (no need to add library path since we specify full path)
-    exe.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libmruby.a", .{final_mruby_path}) });
+    exe.root_module.addObjectFile(final_mruby_path.path(b, "lib/libmruby.a"));
     exe.root_module.link_libc = true;
 
     // For Linux cross-compilation, provide linker symbols that mruby expects
@@ -151,7 +139,12 @@ pub fn build(b: *std.Build) !void {
 
     // Add mruby helpers for array handling
     exe.root_module.addCSourceFile(.{ .file = b.path("src/mruby_helpers.c"), .flags = &.{} });
-    configureLibGit2(exe, b, final_libgit2_path, target.result.os.tag);
+    const macos_sdk_path: ?[]const u8 = if (target.result.os.tag == .macos)
+        std.mem.trim(u8, b.run(&.{ "xcrun", "--show-sdk-path" }), &std.ascii.whitespace)
+    else
+        null;
+    configureLibGit2(exe, b, final_libgit2_path, macos_sdk_path);
+    addTranslatedCModules(b, exe.root_module, target, optimize, final_libgit2_path, macos_sdk_path);
 
     // This declares intent for the executable to be installed into the
     // install prefix when running `zig build` (i.e. when executing the default
@@ -181,9 +174,7 @@ pub fn build(b: *std.Build) !void {
 
     // This allows the user to pass arguments to the application in the build
     // command itself, like this: `zig build run -- arg1 arg2 etc`
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
     // Create test executable for the main executable's root module
     // Note: exe_tests shares exe.root_module, which already has libgit2
@@ -212,41 +203,39 @@ pub fn build(b: *std.Build) !void {
     // and reading its source code will allow you to master it.
 }
 
-fn configureLibGit2(step: *std.Build.Step.Compile, b: *std.Build, libgit2_path: []const u8, os_tag: std.Target.Os.Tag) void {
+fn configureLibGit2(step: *std.Build.Step.Compile, b: *std.Build, libgit2_path: std.Build.LazyPath, macos_sdk_path: ?[]const u8) void {
     const mod = step.root_module;
     // All platforms use hola_deps package with unified structure
-    mod.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include", .{libgit2_path}) });
+    mod.addIncludePath(libgit2_path.path(b, "include"));
 
     // Add libgit2 and libcurl
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libgit2.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libcurl.a", .{libgit2_path}) });
+    mod.addObjectFile(libgit2_path.path(b, "lib/libgit2.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libcurl.a"));
 
     // Shared dependencies (needed by both libgit2 and libcurl)
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libssl.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libcrypto.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libssh2.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libz.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libpcre2-8.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libpcre2-posix.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libhttp_parser.a", .{libgit2_path}) });
+    mod.addObjectFile(libgit2_path.path(b, "lib/libssl.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libcrypto.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libssh2.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libz.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libpcre2-8.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libpcre2-posix.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libhttp_parser.a"));
 
     // curl-specific dependencies
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libnghttp2.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libnghttp3.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libbrotlicommon.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libbrotlidec.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libbrotlienc.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libzstd.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libcares.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libidn2.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libpsl.a", .{libgit2_path}) });
-    mod.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/libunistring.a", .{libgit2_path}) });
+    mod.addObjectFile(libgit2_path.path(b, "lib/libnghttp2.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libnghttp3.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libbrotlicommon.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libbrotlidec.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libbrotlienc.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libzstd.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libcares.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libidn2.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libpsl.a"));
+    mod.addObjectFile(libgit2_path.path(b, "lib/libunistring.a"));
 
     // Platform-specific system libraries
-    if (os_tag == .macos) {
+    if (macos_sdk_path) |sdk_path| {
         // On macOS, link system frameworks
-        const result = b.run(&.{ "xcrun", "--show-sdk-path" });
-        const sdk_path = std.mem.trim(u8, result, &std.ascii.whitespace);
 
         mod.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/usr/include", .{sdk_path}) });
         mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib", .{sdk_path}) });
@@ -255,5 +244,44 @@ fn configureLibGit2(step: *std.Build.Step.Compile, b: *std.Build, libgit2_path: 
         mod.linkSystemLibrary("iconv", .{});
         mod.linkFramework("CoreFoundation", .{});
         mod.linkFramework("Security", .{});
+    }
+}
+
+/// Translate the headers under src/c/ into Zig modules (the replacement for
+/// @cImport), importable by name, e.g. `@import("c_posix")`.
+fn addTranslatedCModules(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    deps_path: std.Build.LazyPath,
+    macos_sdk_path: ?[]const u8,
+) void {
+    const CHeader = struct { name: []const u8, path: []const u8, macos_only: bool = false };
+    const headers = [_]CHeader{
+        .{ .name = "c_posix", .path = "src/c/posix.h" },
+        .{ .name = "c_libgit2", .path = "src/c/libgit2.h" },
+        .{ .name = "c_libssh2", .path = "src/c/libssh2.h" },
+        .{ .name = "c_pcre2", .path = "src/c/pcre2.h" },
+        .{ .name = "c_objc", .path = "src/c/objc.h", .macos_only = true },
+        .{ .name = "c_corefoundation", .path = "src/c/corefoundation.h", .macos_only = true },
+    };
+
+    const is_macos = target.result.os.tag == .macos;
+
+    const translate_c_dep = b.dependency("translate_c", .{});
+    for (headers) |header| {
+        if (header.macos_only and !is_macos) continue;
+        const translator: Translator = .init(translate_c_dep, .{
+            .c_source_file = b.path(header.path),
+            .target = target,
+            .optimize = optimize,
+        });
+        translator.addIncludePath(deps_path.path(b, "include"));
+        if (macos_sdk_path) |sdk| {
+            translator.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/usr/include", .{sdk}) });
+            translator.addSystemFrameworkPath(.{ .cwd_relative = b.fmt("{s}/System/Library/Frameworks", .{sdk}) });
+        }
+        mod.addImport(header.name, translator.mod);
     }
 }

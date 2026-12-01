@@ -142,7 +142,7 @@ pub const Client = struct {
         defer self.allocator.free(actual_url);
 
         // URL (must be null-terminated)
-        const url_z = try self.allocator.dupeZ(u8, actual_url);
+        const url_z = try self.allocator.dupeSentinel(u8, actual_url, 0);
         defer self.allocator.free(url_z);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_URL, url_z.ptr);
 
@@ -156,7 +156,7 @@ pub const Client = struct {
             },
             .PUT, .DELETE, .PATCH, .OPTIONS => {
                 const method_str = req.method.toString();
-                const method_z = try self.allocator.dupeZ(u8, method_str);
+                const method_z = try self.allocator.dupeSentinel(u8, method_str, 0);
                 defer self.allocator.free(method_z);
                 _ = curl.curl_easy_setopt(handle, .CURLOPT_CUSTOMREQUEST, method_z.ptr);
             },
@@ -185,7 +185,7 @@ pub const Client = struct {
         }
 
         // User-Agent
-        const ua_z = try self.allocator.dupeZ(u8, self.user_agent);
+        const ua_z = try self.allocator.dupeSentinel(u8, self.user_agent, 0);
         defer self.allocator.free(ua_z);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_USERAGENT, ua_z.ptr);
 
@@ -221,12 +221,12 @@ pub const Client = struct {
 
         // mTLS client certificate
         if (self.config.client_cert) |cert| {
-            const cert_z = try self.allocator.dupeZ(u8, cert);
+            const cert_z = try self.allocator.dupeSentinel(u8, cert, 0);
             defer self.allocator.free(cert_z);
             _ = curl.curl_easy_setopt(handle, .CURLOPT_SSLCERT, cert_z.ptr);
         }
         if (self.config.client_key) |key| {
-            const key_z = try self.allocator.dupeZ(u8, key);
+            const key_z = try self.allocator.dupeSentinel(u8, key, 0);
             defer self.allocator.free(key_z);
             _ = curl.curl_easy_setopt(handle, .CURLOPT_SSLKEY, key_z.ptr);
         }
@@ -243,28 +243,28 @@ pub const Client = struct {
                         else
                             try std.fmt.allocPrint(self.allocator, "{s}:", .{username});
                         defer self.allocator.free(userpwd_str);
-                        const userpwd_z = try self.allocator.dupeZ(u8, userpwd_str);
+                        const userpwd_z = try self.allocator.dupeSentinel(u8, userpwd_str, 0);
                         defer self.allocator.free(userpwd_z);
                         _ = curl.curl_easy_setopt(handle, .CURLOPT_USERPWD, userpwd_z.ptr);
                     }
 
                     // SSH private key
                     if (auth.ssh_private_key) |key_path| {
-                        const key_z = try self.allocator.dupeZ(u8, key_path);
+                        const key_z = try self.allocator.dupeSentinel(u8, key_path, 0);
                         defer self.allocator.free(key_z);
                         _ = curl.curl_easy_setopt(handle, .CURLOPT_SSH_PRIVATE_KEYFILE, key_z.ptr);
                     }
 
                     // SSH public key
                     if (auth.ssh_public_key) |key_path| {
-                        const key_z = try self.allocator.dupeZ(u8, key_path);
+                        const key_z = try self.allocator.dupeSentinel(u8, key_path, 0);
                         defer self.allocator.free(key_z);
                         _ = curl.curl_easy_setopt(handle, .CURLOPT_SSH_PUBLIC_KEYFILE, key_z.ptr);
                     }
 
                     // SSH known hosts
                     if (auth.ssh_known_hosts) |hosts_path| {
-                        const hosts_z = try self.allocator.dupeZ(u8, hosts_path);
+                        const hosts_z = try self.allocator.dupeSentinel(u8, hosts_path, 0);
                         defer self.allocator.free(hosts_z);
                         _ = curl.curl_easy_setopt(handle, .CURLOPT_SSH_KNOWNHOSTS, hosts_z.ptr);
                     }
@@ -277,14 +277,14 @@ pub const Client = struct {
                         if (auth.aws_secret_access_key) |secret_key| {
                             const userpwd_str = try std.fmt.allocPrint(self.allocator, "{s}:{s}", .{ access_key, secret_key });
                             defer self.allocator.free(userpwd_str);
-                            const userpwd_z = try self.allocator.dupeZ(u8, userpwd_str);
+                            const userpwd_z = try self.allocator.dupeSentinel(u8, userpwd_str, 0);
                             defer self.allocator.free(userpwd_z);
                             _ = curl.curl_easy_setopt(handle, .CURLOPT_USERPWD, userpwd_z.ptr);
 
                             // Enable AWS SigV4 signing
                             const aws_sig_str = try std.fmt.allocPrint(self.allocator, "aws:amz:{s}:s3", .{auth.aws_region});
                             defer self.allocator.free(aws_sig_str);
-                            const aws_sig_z = try self.allocator.dupeZ(u8, aws_sig_str);
+                            const aws_sig_z = try self.allocator.dupeSentinel(u8, aws_sig_str, 0);
                             defer self.allocator.free(aws_sig_z);
                             _ = curl.curl_easy_setopt(handle, .CURLOPT_AWS_SIGV4, aws_sig_z.ptr);
                         }
@@ -298,7 +298,7 @@ pub const Client = struct {
 
         // Proxy
         if (self.config.proxy) |proxy| {
-            const proxy_z = try self.allocator.dupeZ(u8, proxy);
+            const proxy_z = try self.allocator.dupeSentinel(u8, proxy, 0);
             defer self.allocator.free(proxy_z);
             _ = curl.curl_easy_setopt(handle, .CURLOPT_PROXY, proxy_z.ptr);
         }
@@ -318,7 +318,7 @@ pub const Client = struct {
         // Register an error buffer so libcurl can store a human-readable
         // reason (e.g. "could not load PEM client certificate") beyond what
         // the bare CURLcode conveys. Must live until curl_easy_cleanup.
-        var errbuf: [curl.CURL_ERROR_SIZE]u8 = [_]u8{0} ** curl.CURL_ERROR_SIZE;
+        var errbuf: [curl.CURL_ERROR_SIZE]u8 = @splat(0);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_ERRORBUFFER, &errbuf);
 
         // Response body
@@ -404,7 +404,7 @@ pub const Client = struct {
         // Register an error buffer so libcurl can store a human-readable
         // reason beyond what the bare CURLcode conveys. Must live until
         // curl_easy_cleanup.
-        var errbuf: [curl.CURL_ERROR_SIZE]u8 = [_]u8{0} ** curl.CURL_ERROR_SIZE;
+        var errbuf: [curl.CURL_ERROR_SIZE]u8 = @splat(0);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_ERRORBUFFER, &errbuf);
 
         // Stream context

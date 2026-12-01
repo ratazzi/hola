@@ -420,7 +420,7 @@ fn wsConnect(allocator: std.mem.Allocator, endpoint: []const u8, node_name: []co
     const handle = curl.curl_easy_init() orelse return error.ConnectionFailed;
     defer curl.curl_easy_cleanup(handle);
 
-    const url_z = try allocator.dupeZ(u8, endpoint);
+    const url_z = try allocator.dupeSentinel(u8, endpoint, 0);
     defer allocator.free(url_z);
     _ = curl.curl_easy_setopt(handle, .CURLOPT_URL, url_z.ptr);
 
@@ -438,12 +438,12 @@ fn wsConnect(allocator: std.mem.Allocator, endpoint: []const u8, node_name: []co
 
     // mTLS client certificate
     if (tls_auth.cert) |cert| {
-        const cert_z = try allocator.dupeZ(u8, cert);
+        const cert_z = try allocator.dupeSentinel(u8, cert, 0);
         defer allocator.free(cert_z);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_SSLCERT, cert_z.ptr);
     }
     if (tls_auth.key) |key| {
-        const key_z = try allocator.dupeZ(u8, key);
+        const key_z = try allocator.dupeSentinel(u8, key, 0);
         defer allocator.free(key_z);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_SSLKEY, key_z.ptr);
     }

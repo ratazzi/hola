@@ -136,13 +136,13 @@ pub fn recordCommandFailureOutput(term: std.process.Child.Term, stdout: []const 
         else
             recordProvisionErrorDetail("command exited with status {d}", .{code}),
         .signal => |signal| if (stderr_summary.len > 0)
-            recordProvisionErrorDetail("command terminated by signal {d}; stderr: {s}", .{ @intFromEnum(signal), stderr_summary })
+            recordProvisionErrorDetail("command terminated by signal {d}; stderr: {s}", .{ @backingInt(signal), stderr_summary })
         else
-            recordProvisionErrorDetail("command terminated by signal {d}", .{@intFromEnum(signal)}),
+            recordProvisionErrorDetail("command terminated by signal {d}", .{@backingInt(signal)}),
         .stopped => |signal| if (stderr_summary.len > 0)
-            recordProvisionErrorDetail("command stopped by signal {d}; stderr: {s}", .{ @intFromEnum(signal), stderr_summary })
+            recordProvisionErrorDetail("command stopped by signal {d}; stderr: {s}", .{ @backingInt(signal), stderr_summary })
         else
-            recordProvisionErrorDetail("command stopped by signal {d}", .{@intFromEnum(signal)}),
+            recordProvisionErrorDetail("command stopped by signal {d}", .{@backingInt(signal)}),
         .unknown => |status| if (stderr_summary.len > 0)
             recordProvisionErrorDetail("command returned unknown status {d}; stderr: {s}", .{ status, stderr_summary })
         else
@@ -423,10 +423,7 @@ pub const CommonProps = struct {
         var uid: ?std.posix.uid_t = null;
         var gid: ?std.posix.gid_t = null;
         if (user != null or group != null) {
-            const c = @cImport({
-                @cInclude("pwd.h");
-                @cInclude("grp.h");
-            });
+            const c = @import("c_posix");
 
             // Get user info if user is specified
             if (user) |username| {
@@ -763,9 +760,7 @@ pub fn setFileMode(file_path: []const u8, mode: u32) void {
 /// On non-macOS systems, uses chown system call
 /// On macOS, uses chown system call (requires root or matching uid)
 pub fn setFileOwner(file_path: []const u8, owner: []const u8) !void {
-    const c = @cImport({
-        @cInclude("unistd.h");
-    });
+    const c = @import("c_posix");
 
     // Get UID from username
     const uid = try getUserId(owner);
@@ -784,9 +779,7 @@ pub fn setFileOwner(file_path: []const u8, owner: []const u8) !void {
 
 /// Set file group for a given file path
 pub fn setFileGroup(file_path: []const u8, group: []const u8) !void {
-    const c = @cImport({
-        @cInclude("unistd.h");
-    });
+    const c = @import("c_posix");
 
     // Get GID from group name
     const gid = try getGroupId(group);
@@ -803,9 +796,7 @@ pub fn setFileGroup(file_path: []const u8, group: []const u8) !void {
 
 /// Set file owner and group together
 pub fn setFileOwnerAndGroup(file_path: []const u8, owner: ?[]const u8, group: ?[]const u8) !void {
-    const c = @cImport({
-        @cInclude("unistd.h");
-    });
+    const c = @import("c_posix");
 
     const path_z = try std.posix.toPosixPath(file_path);
 
@@ -833,10 +824,7 @@ pub fn applyFileAttributes(file_path: []const u8, attrs: FileAttributes) !void {
 
 /// Get UID from username using getpwnam
 pub fn getUserId(username: []const u8) !std.posix.uid_t {
-    const c = @cImport({
-        @cInclude("pwd.h");
-        @cInclude("string.h");
-    });
+    const c = @import("c_posix");
 
     const username_z = try std.posix.toPosixPath(username);
     const pwd = c.getpwnam(&username_z);
@@ -849,10 +837,7 @@ pub fn getUserId(username: []const u8) !std.posix.uid_t {
 
 /// Get GID from group name using getgrnam
 pub fn getGroupId(groupname: []const u8) !std.posix.gid_t {
-    const c = @cImport({
-        @cInclude("grp.h");
-        @cInclude("string.h");
-    });
+    const c = @import("c_posix");
 
     const groupname_z = try std.posix.toPosixPath(groupname);
     const grp = c.getgrnam(&groupname_z);

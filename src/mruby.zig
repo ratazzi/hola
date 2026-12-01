@@ -214,7 +214,7 @@ pub const State = struct {
 
         // Convert Zig string to C string with sentinel
         const heap = std.heap.c_allocator;
-        const path_cstr = try heap.dupeZ(u8, file_path);
+        const path_cstr = try heap.dupeSentinel(u8, file_path, 0);
         defer heap.free(path_cstr);
 
         // Create a context and set the filename for proper error reporting

@@ -8,9 +8,7 @@ const AsyncExecutor = @import("../async_executor.zig").AsyncExecutor;
 const global_io = @import("../global_io.zig");
 const git_ssh = @import("../git_ssh.zig");
 
-const c = @cImport({
-    @cInclude("git2.h");
-});
+const c = @import("c_libgit2");
 
 /// Git resource data structure
 pub const Resource = struct {
@@ -165,11 +163,7 @@ pub const Resource = struct {
         switched: bool,
     };
 
-    const posix_c = @cImport({
-        @cInclude("unistd.h");
-        @cInclude("pwd.h");
-        @cInclude("grp.h");
-    });
+    const posix_c = @import("c_posix");
 
     /// Switch the process effective uid/gid to the target user/group.
     /// Returns a context that must be passed to `restoreEffectiveUser` to undo the switch.
@@ -885,12 +879,12 @@ pub const Resource = struct {
                     const key = pair[0..eq_pos];
                     const value = pair[eq_pos + 1 ..];
                     // Save original value
-                    const key_z = try allocator.dupeZ(u8, key);
+                    const key_z = try allocator.dupeSentinel(u8, key, 0);
                     const orig = global_io.getEnv(key);
                     const orig_dup: ?[]const u8 = if (orig) |o| try allocator.dupe(u8, o) else null;
                     try saved.append(allocator, .{ .key = key_z, .original = orig_dup });
                     // Set new value
-                    const value_z = try allocator.dupeZ(u8, value);
+                    const value_z = try allocator.dupeSentinel(u8, value, 0);
                     defer allocator.free(value_z);
                     _ = setenv(key_z.ptr, value_z.ptr, 1);
                 }
@@ -908,7 +902,7 @@ pub const Resource = struct {
     fn restoreEnvironment(allocator: std.mem.Allocator, saved: *std.ArrayList(EnvSaved)) void {
         for (saved.items) |entry| {
             if (entry.original) |orig| {
-                const orig_z = allocator.dupeZ(u8, orig) catch continue;
+                const orig_z = allocator.dupeSentinel(u8, orig, 0) catch continue;
                 defer allocator.free(orig_z);
                 _ = setenv(entry.key.ptr, orig_z.ptr, 1);
                 allocator.free(orig);
@@ -1221,7 +1215,7 @@ pub fn zigAddResource(
 
     const ssh_key_str = std.mem.span(mruby.mrb_str_to_cstr(mrb, ssh_key_val));
     const ssh_key: ?[:0]const u8 = if (ssh_key_str.len > 0)
-        allocator.dupeZ(u8, ssh_key_str) catch return mruby.mrb_nil_value()
+        allocator.dupeSentinel(u8, ssh_key_str, 0) catch return mruby.mrb_nil_value()
     else
         null;
     errdefer if (ssh_key) |key| allocator.free(key);

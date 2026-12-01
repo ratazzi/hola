@@ -223,7 +223,7 @@ void zig_mrb_gc_arena_restore(mrb_state *mrb, int arena_index) {
 
 void zig_mrb_print_exc(mrb_state *mrb, mrb_value exc) {
     struct RObject *previous = mrb->exc;
-    mrb->exc = mrb_exc_ptr(exc);
+    mrb->exc = mrb_obj_ptr(exc);
     mrb_print_error(mrb);
     mrb->exc = previous;
 }
