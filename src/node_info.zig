@@ -1150,122 +1150,34 @@ pub fn zig_get_full_node_info(mrb: *mruby.mrb_state, _: mruby.mrb_value) callcon
     const allocator = global_allocator orelse return mruby.mrb_nil_value();
     const node = getNodeInfo(allocator) catch return mruby.mrb_nil_value();
     defer node.deinit(allocator);
+    return toMrbValue(mrb, node);
+}
 
-    // Create main hash
-    const hash = mruby.mrb_hash_new(mrb);
-
-    // Helper to add string
-    const addStr = struct {
-        fn add(m: *mruby.mrb_state, h: mruby.mrb_value, key: []const u8, val: []const u8) void {
-            const k = mruby.mrb_str_new(m, key.ptr, @intCast(key.len));
-            const v = mruby.mrb_str_new(m, val.ptr, @intCast(val.len));
-            mruby.mrb_hash_set(m, h, k, v);
-        }
-    }.add;
-
-    // Helper to add optional string
-    const addOptStr = struct {
-        fn add(m: *mruby.mrb_state, h: mruby.mrb_value, key: []const u8, val: ?[]const u8) void {
-            const k = mruby.mrb_str_new(m, key.ptr, @intCast(key.len));
-            const v = if (val) |v_str| mruby.mrb_str_new(m, v_str.ptr, @intCast(v_str.len)) else mruby.mrb_nil_value();
-            mruby.mrb_hash_set(m, h, k, v);
-        }
-    }.add;
-
-    // Basic fields
-    addStr(mrb, hash, "hostname", node.hostname);
-    addStr(mrb, hash, "fqdn", node.fqdn);
-    addStr(mrb, hash, "platform", node.platform);
-    addStr(mrb, hash, "platform_family", node.platform_family);
-    addOptStr(mrb, hash, "platform_version", node.platform_version);
-    addStr(mrb, hash, "os", node.os);
-    addStr(mrb, hash, "machine", node.machine);
-
-    // Kernel hash
-    const kernel_hash = mruby.mrb_hash_new(mrb);
-    addStr(mrb, kernel_hash, "name", node.kernel.name);
-    addStr(mrb, kernel_hash, "release", node.kernel.release);
-    addStr(mrb, kernel_hash, "machine", node.kernel.machine);
-    const kernel_key = mruby.mrb_str_new(mrb, "kernel", 6);
-    mruby.mrb_hash_set(mrb, hash, kernel_key, kernel_hash);
-
-    // CPU hash
-    const cpu_hash = mruby.mrb_hash_new(mrb);
-    addStr(mrb, cpu_hash, "architecture", node.cpu.architecture);
-    // Add CPU numeric fields
-    const cores_key = mruby.mrb_str_new(mrb, "cores", 5);
-    const cores_val = mruby.mrb_int_value(mrb, @intCast(node.cpu.cores));
-    mruby.mrb_hash_set(mrb, cpu_hash, cores_key, cores_val);
-
-    const total_key = mruby.mrb_str_new(mrb, "total", 5);
-    const total_val = mruby.mrb_int_value(mrb, @intCast(node.cpu.total));
-    mruby.mrb_hash_set(mrb, cpu_hash, total_key, total_val);
-
-    const real_key = mruby.mrb_str_new(mrb, "real", 4);
-    const real_val = mruby.mrb_int_value(mrb, @intCast(node.cpu.real));
-    mruby.mrb_hash_set(mrb, cpu_hash, real_key, real_val);
-
-    if (node.cpu.model_name.len > 0) {
-        addStr(mrb, cpu_hash, "model_name", node.cpu.model_name);
+/// Convert a Zig value into an mruby value by reflecting over its type, so the
+/// Ruby `node` object always mirrors the same `Node` struct that `node-info` emits.
+fn toMrbValue(mrb: *mruby.mrb_state, value: anytype) mruby.mrb_value {
+    const T = @TypeOf(value);
+    switch (@typeInfo(T)) {
+        .bool => return if (value) zig_mrb_true_value() else zig_mrb_false_value(),
+        .int => return mruby.mrb_int_value(mrb, @intCast(value)),
+        .optional => return if (value) |v| toMrbValue(mrb, v) else mruby.mrb_nil_value(),
+        .pointer => |ptr| {
+            if (ptr.size != .slice) @compileError("unsupported pointer type: " ++ @typeName(T));
+            if (ptr.child == u8) return mruby.mrb_str_new(mrb, value.ptr, @intCast(value.len));
+            const ary = mruby.mrb_ary_new_capa(mrb, @intCast(value.len));
+            for (value) |item| mruby.mrb_ary_push(mrb, ary, toMrbValue(mrb, item));
+            return ary;
+        },
+        .@"struct" => |s| {
+            const hash = mruby.mrb_hash_new(mrb);
+            inline for (s.fields) |field| {
+                const key = mruby.mrb_str_new(mrb, field.name.ptr, field.name.len);
+                mruby.mrb_hash_set(mrb, hash, key, toMrbValue(mrb, @field(value, field.name)));
+            }
+            return hash;
+        },
+        else => @compileError("unsupported type: " ++ @typeName(T)),
     }
-
-    const cpu_key = mruby.mrb_str_new(mrb, "cpu", 3);
-    mruby.mrb_hash_set(mrb, hash, cpu_key, cpu_hash);
-
-    // Memory hash
-    const memory_hash = mruby.mrb_hash_new(mrb);
-    addStr(mrb, memory_hash, "total", node.memory.total);
-    addStr(mrb, memory_hash, "free", node.memory.free);
-    addOptStr(mrb, memory_hash, "available", node.memory.available);
-    addOptStr(mrb, memory_hash, "active", node.memory.active);
-    addOptStr(mrb, memory_hash, "inactive", node.memory.inactive);
-    addOptStr(mrb, memory_hash, "wired", node.memory.wired);
-    addOptStr(mrb, memory_hash, "compressed", node.memory.compressed);
-    addOptStr(mrb, memory_hash, "buffers", node.memory.buffers);
-    addOptStr(mrb, memory_hash, "cached", node.memory.cached);
-    addOptStr(mrb, memory_hash, "swap_total", node.memory.swap_total);
-    addOptStr(mrb, memory_hash, "swap_free", node.memory.swap_free);
-    const memory_key = mruby.mrb_str_new(mrb, "memory", 6);
-    mruby.mrb_hash_set(mrb, hash, memory_key, memory_hash);
-
-    // Network hash
-    const network_hash = mruby.mrb_hash_new(mrb);
-    addOptStr(mrb, network_hash, "default_gateway", node.network.default_gateway);
-    addOptStr(mrb, network_hash, "default_interface", node.network.default_interface);
-    const network_key = mruby.mrb_str_new(mrb, "network", 7);
-    mruby.mrb_hash_set(mrb, hash, network_key, network_hash);
-
-    // LSB hash (Linux only)
-    if (node.lsb) |lsb| {
-        const lsb_hash = mruby.mrb_hash_new(mrb);
-        addStr(mrb, lsb_hash, "id", lsb.id);
-        addStr(mrb, lsb_hash, "description", lsb.description);
-        addStr(mrb, lsb_hash, "release", lsb.release);
-        addStr(mrb, lsb_hash, "codename", lsb.codename);
-        const lsb_key = mruby.mrb_str_new(mrb, "lsb", 3);
-        mruby.mrb_hash_set(mrb, hash, lsb_key, lsb_hash);
-    }
-
-    // EC2 hash (AWS only)
-    if (node.ec2) |ec2| {
-        const ec2_hash = mruby.mrb_hash_new(mrb);
-        addStr(mrb, ec2_hash, "instance_id", ec2.instance_id);
-        addStr(mrb, ec2_hash, "instance_type", ec2.instance_type);
-        addStr(mrb, ec2_hash, "account_id", ec2.account_id);
-        addStr(mrb, ec2_hash, "region", ec2.region);
-        addStr(mrb, ec2_hash, "availability_zone", ec2.availability_zone);
-        addStr(mrb, ec2_hash, "image_id", ec2.image_id);
-        addStr(mrb, ec2_hash, "architecture", ec2.architecture);
-        addStr(mrb, ec2_hash, "private_ip", ec2.private_ip);
-        addOptStr(mrb, ec2_hash, "kernel_id", ec2.kernel_id);
-        addOptStr(mrb, ec2_hash, "ramdisk_id", ec2.ramdisk_id);
-        addOptStr(mrb, ec2_hash, "billing_products", ec2.billing_products);
-        addStr(mrb, ec2_hash, "pending_time", ec2.pending_time);
-        const ec2_key = mruby.mrb_str_new(mrb, "ec2", 3);
-        mruby.mrb_hash_set(mrb, hash, ec2_key, ec2_hash);
-    }
-
-    return hash;
 }
 
 // External helper functions from mruby_helpers.c

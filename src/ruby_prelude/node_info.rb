@@ -32,6 +32,16 @@ class NodeObject
     true
   end
 
+  # Defined explicitly: platform flags live under platform_checks, and a
+  # top-level private `linux?` (test helper) would otherwise shadow method_missing.
+  def linux?
+    @data['platform_checks'].linux == true
+  end
+
+  def mac_os_x?
+    @data['platform_checks'].mac_os_x == true
+  end
+
   private
 
   # Convert all nested hashes to OpenStruct recursively
