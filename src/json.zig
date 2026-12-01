@@ -20,7 +20,7 @@ pub fn zig_json_encode(mrb: *mruby.mrb_state, _: mruby.mrb_value) callconv(.c) m
     };
     defer freeJsonValue(allocator, &json_value);
 
-    const json_str = std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(json_value, .{})}) catch {
+    const json_str = allocator.print("{f}", .{std.json.fmt(json_value, .{})}) catch {
         return mruby.mrb_nil_value();
     };
     defer allocator.free(json_str);

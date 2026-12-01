@@ -189,7 +189,7 @@ fn handleTaskJson(allocator: std.mem.Allocator, data: []const u8, default_callba
     const params_json: ?[]const u8 = blk: {
         if (obj.get("params")) |v| {
             if (v == .object) {
-                const json_str = std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(v, .{})}) catch break :blk null;
+                const json_str = allocator.print("{f}", .{std.json.fmt(v, .{})}) catch break :blk null;
                 break :blk json_str;
             }
         }
@@ -201,7 +201,7 @@ fn handleTaskJson(allocator: std.mem.Allocator, data: []const u8, default_callba
     const secrets_json: ?[]const u8 = blk: {
         if (obj.get("secrets")) |v| {
             if (v == .object) {
-                const json_str = std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(v, .{})}) catch break :blk null;
+                const json_str = allocator.print("{f}", .{std.json.fmt(v, .{})}) catch break :blk null;
                 break :blk json_str;
             }
         }
@@ -297,13 +297,13 @@ fn buildCallbackBody(allocator: std.mem.Allocator, event_data: []const u8, statu
 
     const node = node_info.getNodeInfo(aa) catch null;
     if (node) |n| {
-        const node_json = try std.fmt.allocPrint(aa, "{f}", .{std.json.fmt(n, .{})});
+        const node_json = try aa.print("{f}", .{std.json.fmt(n, .{})});
         const node_parsed = try std.json.parseFromSlice(std.json.Value, aa, node_json, .{});
         const node_clone = try cloneJsonValue(aa, node_parsed.value);
         try obj.put(aa, "node", node_clone);
     }
 
-    const body = try std.fmt.allocPrint(aa, "{f}", .{std.json.fmt(std.json.Value{ .object = obj }, .{})});
+    const body = try aa.print("{f}", .{std.json.fmt(std.json.Value{ .object = obj }, .{})});
     return try allocator.dupe(u8, body);
 }
 
@@ -388,9 +388,9 @@ fn runSseMode(allocator: std.mem.Allocator, endpoint: []const u8, node_name: []c
     // Convert http(s) URL to ws(s) URL
     const ws_endpoint = blk: {
         if (std.mem.startsWith(u8, endpoint, "https://")) {
-            break :blk std.fmt.allocPrint(allocator, "wss://{s}", .{endpoint["https://".len..]}) catch endpoint;
+            break :blk allocator.print("wss://{s}", .{endpoint["https://".len..]}) catch endpoint;
         } else if (std.mem.startsWith(u8, endpoint, "http://")) {
-            break :blk std.fmt.allocPrint(allocator, "ws://{s}", .{endpoint["http://".len..]}) catch endpoint;
+            break :blk allocator.print("ws://{s}", .{endpoint["http://".len..]}) catch endpoint;
         }
         break :blk endpoint;
     };
@@ -450,13 +450,13 @@ fn wsConnect(allocator: std.mem.Allocator, endpoint: []const u8, node_name: []co
 
     // Custom headers
     var headers: ?*curl.curl_slist = null;
-    const node_header = try std.fmt.allocPrint(allocator, "X-Hola-Node: {s}\x00", .{node_name});
+    const node_header = try allocator.print("X-Hola-Node: {s}\x00", .{node_name});
     defer allocator.free(node_header);
     headers = curl.curl_slist_append(headers, @ptrCast(node_header.ptr));
-    const platform_header = try std.fmt.allocPrint(allocator, "X-Hola-Platform: {s}\x00", .{node_info.getOs()});
+    const platform_header = try allocator.print("X-Hola-Platform: {s}\x00", .{node_info.getOs()});
     defer allocator.free(platform_header);
     headers = curl.curl_slist_append(headers, @ptrCast(platform_header.ptr));
-    const arch_header = try std.fmt.allocPrint(allocator, "X-Hola-Arch: {s}\x00", .{node_info.getCpuArch()});
+    const arch_header = try allocator.print("X-Hola-Arch: {s}\x00", .{node_info.getCpuArch()});
     defer allocator.free(arch_header);
     headers = curl.curl_slist_append(headers, @ptrCast(arch_header.ptr));
     if (headers) |h| {
@@ -580,7 +580,7 @@ fn handleWsMessage(allocator: std.mem.Allocator, msg: []const u8, default_callba
 
     if (std.mem.eql(u8, msg_type, "task") or std.mem.eql(u8, msg_type, "snapshot-task")) {
         if (obj.get("data")) |data_val| {
-            const task_json = std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(data_val, .{})}) catch return;
+            const task_json = allocator.print("{f}", .{std.json.fmt(data_val, .{})}) catch return;
             defer allocator.free(task_json);
             handleTaskJson(allocator, task_json, default_callback, endpoint, tls_auth);
         }
@@ -651,7 +651,7 @@ fn pollOnce(allocator: std.mem.Allocator, endpoint: []const u8, node_name: []con
         .array => |arr| {
             for (arr.items) |item| {
                 if (item != .object) continue;
-                const task_json = std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(item, .{})}) catch continue;
+                const task_json = allocator.print("{f}", .{std.json.fmt(item, .{})}) catch continue;
                 defer allocator.free(task_json);
                 handleTaskJson(allocator, task_json, default_callback, endpoint, tls_auth);
             }

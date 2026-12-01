@@ -191,7 +191,7 @@ pub const ModernProvisionDisplay = struct {
         style.tick_chars = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
         spinner.setStyle(style);
 
-        const msg = try std.fmt.allocPrint(self.allocator, "⏱️ Elapsed: 0.000s", .{});
+        const msg = try self.allocator.print("⏱️ Elapsed: 0.000s", .{});
         spinner.setMessage(msg);
         self.timer_spinner = spinner;
         self.timer_message = msg;
@@ -213,8 +213,7 @@ pub const ModernProvisionDisplay = struct {
             self.allocator.free(old_msg);
         }
 
-        const msg = try std.fmt.allocPrint(
-            self.allocator,
+        const msg = try self.allocator.print(
             "⏱️ Elapsed: {d}.{d:0>3}s",
             .{ elapsed_s, @as(u64, @intCast(elapsed_ms_part)) },
         );
@@ -245,7 +244,7 @@ pub const ModernProvisionDisplay = struct {
         const summary = try self.formatSummaryMessage(label, elapsed_s, @intCast(elapsed_ms_part));
         defer self.allocator.free(summary);
         const status_color = if (succeeded) ANSI.BRIGHT_GREEN else ANSI.RED;
-        const message = try std.fmt.allocPrint(self.allocator, "{s}{s}{s} {s}", .{
+        const message = try self.allocator.print("{s}{s}{s} {s}", .{
             status_color,
             if (succeeded) "✓" else "✗",
             ANSI.RESET,
@@ -270,28 +269,24 @@ pub const ModernProvisionDisplay = struct {
     fn formatSummaryMessage(self: *Self, label: []const u8, elapsed_s: i128, elapsed_ms_part: u64) ![]u8 {
         const outcome = if (self.didSucceed()) "complete" else "failed";
         if (self.failed_count > 0 and self.handled_failure_count > 0) {
-            return std.fmt.allocPrint(
-                self.allocator,
+            return self.allocator.print(
                 "{s} {s} in {d}.{d:0>3}s - {d} updated, {d} skipped, {d} failed, {d} handled failure{s}",
                 .{ label, outcome, elapsed_s, elapsed_ms_part, self.updated_count, self.skipped_count, self.failed_count, self.handled_failure_count, if (self.handled_failure_count == 1) "" else "s" },
             );
         }
         if (self.failed_count > 0) {
-            return std.fmt.allocPrint(
-                self.allocator,
+            return self.allocator.print(
                 "{s} {s} in {d}.{d:0>3}s - {d} updated, {d} skipped, {d} failed",
                 .{ label, outcome, elapsed_s, elapsed_ms_part, self.updated_count, self.skipped_count, self.failed_count },
             );
         }
         if (self.handled_failure_count > 0) {
-            return std.fmt.allocPrint(
-                self.allocator,
+            return self.allocator.print(
                 "{s} {s} in {d}.{d:0>3}s - {d} updated, {d} skipped, {d} handled failure{s}",
                 .{ label, outcome, elapsed_s, elapsed_ms_part, self.updated_count, self.skipped_count, self.handled_failure_count, if (self.handled_failure_count == 1) "" else "s" },
             );
         }
-        return std.fmt.allocPrint(
-            self.allocator,
+        return self.allocator.print(
             "{s} {s} in {d}.{d:0>3}s - {d} updated, {d} skipped",
             .{ label, outcome, elapsed_s, elapsed_ms_part, self.updated_count, self.skipped_count },
         );
@@ -448,11 +443,11 @@ pub const ModernProvisionDisplay = struct {
         // Create a static section header spinner
         const spinner = try self.mp.addSpinner();
         const msg = if (!deduplicate)
-            try std.fmt.allocPrint(self.allocator, "{s}{s}{s} Task: {s}{s}", .{ ANSI.BOLD, ANSI.MAGENTA, SECTION_MARKER, header, ANSI.RESET })
+            try self.allocator.print("{s}{s}{s} Task: {s}{s}", .{ ANSI.BOLD, ANSI.MAGENTA, SECTION_MARKER, header, ANSI.RESET })
         else if (level == 2)
-            try std.fmt.allocPrint(self.allocator, "{s}{s}{s} {s}{s}", .{ ANSI.BOLD, ANSI.MAGENTA, SECTION_MARKER, header, ANSI.RESET })
+            try self.allocator.print("{s}{s}{s} {s}{s}", .{ ANSI.BOLD, ANSI.MAGENTA, SECTION_MARKER, header, ANSI.RESET })
         else
-            try std.fmt.allocPrint(self.allocator, "{s}{s}{s} {s}:{s}", .{ ANSI.BOLD, ANSI.MAGENTA, SECTION_MARKER, header, ANSI.RESET });
+            try self.allocator.print("{s}{s}{s} {s}:{s}", .{ ANSI.BOLD, ANSI.MAGENTA, SECTION_MARKER, header, ANSI.RESET });
 
         const style = try indicatif.ProgressStyle.withTemplate(self.allocator, "{msg}");
         spinner.setStyle(style);
@@ -544,8 +539,7 @@ pub const ModernProvisionDisplay = struct {
         const line_end = std.mem.indexOfScalar(u8, command, '\n') orelse command.len;
         const continuation = if (line_end < command.len) " …" else "";
         var counter_buffer: [64]u8 = undefined;
-        const message = try std.fmt.allocPrint(
-            self.allocator,
+        const message = try self.allocator.print(
             "{s}  {s}$ {s}{s}{s}",
             .{ self.formatCounter(&counter_buffer), ANSI.DIM, command[0..line_end], continuation, ANSI.RESET },
         );
@@ -576,8 +570,7 @@ pub const ModernProvisionDisplay = struct {
         var first = true;
         while (lines.next()) |line| {
             if (line.len == 0) continue;
-            const message = try std.fmt.allocPrint(
-                self.allocator,
+            const message = try self.allocator.print(
                 "{s}{s} {s}{s}",
                 .{ ANSI.DIM, if (first) "$" else ">", line, ANSI.RESET },
             );
@@ -591,21 +584,21 @@ pub const ModernProvisionDisplay = struct {
         while (lines.next()) |line| {
             if (line.len == 0) continue;
             const message = switch (stream) {
-                .stdout => try std.fmt.allocPrint(self.allocator, "{s}│{s} {s}", .{ ANSI.DIM, ANSI.RESET, line }),
-                .stderr => try std.fmt.allocPrint(self.allocator, "{s}│ {s}{s}", .{ ANSI.RED, line, ANSI.RESET }),
+                .stdout => try self.allocator.print("{s}│{s} {s}", .{ ANSI.DIM, ANSI.RESET, line }),
+                .stderr => try self.allocator.print("{s}│ {s}{s}", .{ ANSI.RED, line, ANSI.RESET }),
             };
             try self.addCompactOwnedLine(message);
         }
     }
 
     fn addCompactBacktrace(self: *Self, backtrace: []const u8) !void {
-        const label = try std.fmt.allocPrint(self.allocator, "{s}Backtrace:{s}", .{ ANSI.DIM, ANSI.RESET });
+        const label = try self.allocator.print("{s}Backtrace:{s}", .{ ANSI.DIM, ANSI.RESET });
         try self.addCompactOwnedLine(label);
 
         var lines = std.mem.splitScalar(u8, backtrace, '\n');
         while (lines.next()) |line| {
             if (line.len == 0) continue;
-            const message = try std.fmt.allocPrint(self.allocator, "{s}│ {s}{s}", .{ ANSI.DIM, line, ANSI.RESET });
+            const message = try self.allocator.print("{s}│ {s}{s}", .{ ANSI.DIM, line, ANSI.RESET });
             try self.addCompactOwnedLine(message);
         }
     }
@@ -708,7 +701,7 @@ pub const ModernProvisionDisplay = struct {
             // Unknown size - just show bytes downloaded
             const size_str = try self.formatSize(bytes_downloaded);
             defer self.allocator.free(size_str);
-            return try std.fmt.allocPrint(self.allocator, "{s} ({s})", .{ name, size_str });
+            return try self.allocator.print("{s} ({s})", .{ name, size_str });
         }
 
         // Calculate percentage with one decimal place
@@ -722,7 +715,7 @@ pub const ModernProvisionDisplay = struct {
         const total_str = try self.formatSize(total_bytes);
         defer self.allocator.free(total_str);
 
-        return try std.fmt.allocPrint(self.allocator, "{s} {d}.{d}% ({s}/{s})", .{ name, percent_whole, percent_decimal, downloaded_str, total_str });
+        return try self.allocator.print("{s} {d}.{d}% ({s}/{s})", .{ name, percent_whole, percent_decimal, downloaded_str, total_str });
     }
 
     /// Format bytes to human-readable size
@@ -743,7 +736,7 @@ pub const ModernProvisionDisplay = struct {
 
             const status_text = if (success) "done" else "failed";
             const label_text = entry.label orelse name;
-            const base = try std.fmt.allocPrint(self.allocator, "[DL {s}] {s}", .{ status_text, label_text });
+            const base = try self.allocator.print("[DL {s}] {s}", .{ status_text, label_text });
             defer self.allocator.free(base);
 
             const msg = try self.makeColoredMessage(if (success) ANSI.GREEN else ANSI.RED, true, base);
@@ -798,7 +791,7 @@ pub const ModernProvisionDisplay = struct {
         const spinner = try self.mp.addSpinner();
         const msg = try self.buildResourceMessage(resource_type, resource_name, "");
 
-        const template = try std.fmt.allocPrint(self.allocator, "{s}{{spinner}} {{msg}}", .{INDENT_RESOURCE});
+        const template = try self.allocator.print("{s}{{spinner}} {{msg}}", .{INDENT_RESOURCE});
         defer self.allocator.free(template);
         var style = try indicatif.ProgressStyle.withTemplate(self.allocator, template);
         style.tick_chars = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -850,14 +843,12 @@ pub const ModernProvisionDisplay = struct {
             const base = try self.buildResourceMessage(resource_type, resource_name, "");
             defer self.allocator.free(base);
             const msg = if (skip_reason) |reason|
-                try std.fmt.allocPrint(
-                    self.allocator,
+                try self.allocator.print(
                     "{s}{s}✓{s} {s} {s}action {s} ({s}){s}",
                     .{ INDENT_RESOURCE, ANSI.BRIGHT_GREEN, ANSI.RESET, base, ANSI.BRIGHT_GREEN, action, reason, ANSI.RESET },
                 )
             else
-                try std.fmt.allocPrint(
-                    self.allocator,
+                try self.allocator.print(
                     "{s}{s}✓{s} {s} {s}action {s}{s}",
                     .{ INDENT_RESOURCE, ANSI.BRIGHT_GREEN, ANSI.RESET, base, ANSI.BRIGHT_GREEN, action, ANSI.RESET },
                 );
@@ -894,8 +885,7 @@ pub const ModernProvisionDisplay = struct {
             const base = try self.buildResourceMessage(resource_type, resource_name, "");
             defer self.allocator.free(base);
             const reason = skip_reason orelse "up to date";
-            const message = try std.fmt.allocPrint(
-                self.allocator,
+            const message = try self.allocator.print(
                 "{s}{s}○{s} {s} action {s} {s}({s}){s}",
                 .{ INDENT_RESOURCE, ANSI.DIM, ANSI.RESET, base, action, ANSI.DIM, reason, ANSI.RESET },
             );
@@ -969,12 +959,12 @@ pub const ModernProvisionDisplay = struct {
                 failure.message[0 .. std.mem.indexOf(u8, failure.message, "; stderr:") orelse failure.message.len]
             else
                 failure.message;
-            const suffix = try std.fmt.allocPrint(self.allocator, ": {s}", .{detail});
+            const suffix = try self.allocator.print(": {s}", .{detail});
             defer self.allocator.free(suffix);
             const base = try self.buildResourceMessage(failure.resource_type, failure.resource_name, suffix);
             defer self.allocator.free(base);
             // Add indentation and error icon before the message
-            const base_with_icon = try std.fmt.allocPrint(self.allocator, "{s}✗ {s}", .{ INDENT_RESOURCE, base });
+            const base_with_icon = try self.allocator.print("{s}✗ {s}", .{ INDENT_RESOURCE, base });
             defer self.allocator.free(base_with_icon);
 
             const msg = try self.makeColoredMessage(ANSI.RED, true, base_with_icon);
@@ -1005,8 +995,7 @@ pub const ModernProvisionDisplay = struct {
             return;
         }
 
-        const message = try std.fmt.allocPrint(
-            self.allocator,
+        const message = try self.allocator.print(
             "  - notify {s} -> {s} ({s})",
             .{ source_id, target, action },
         );
@@ -1138,7 +1127,7 @@ pub const ModernProvisionDisplay = struct {
 
     fn buildResourceMessage(self: *Self, resource_type: []const u8, resource_name: []const u8, suffix: []const u8) ![]u8 {
         var counter_buffer: [64]u8 = undefined;
-        return std.fmt.allocPrint(self.allocator, "{s}  {s}[{s}]{s}", .{
+        return self.allocator.print("{s}  {s}[{s}]{s}", .{
             self.formatCounter(&counter_buffer),
             resource_type,
             resource_name,

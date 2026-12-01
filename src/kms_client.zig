@@ -138,7 +138,7 @@ pub const KMSClient = struct {
             .EncryptionContext = ctx_map,
         };
 
-        const json_body = try std.fmt.allocPrint(self.allocator, "{f}", .{std.json.fmt(request, .{})});
+        const json_body = try self.allocator.print("{f}", .{std.json.fmt(request, .{})});
         defer self.allocator.free(json_body);
 
         const response = try self.makeRequest("TrentService.Encrypt", json_body);
@@ -196,7 +196,7 @@ pub const KMSClient = struct {
             .EncryptionContext = ctx_map,
         };
 
-        const json_body = try std.fmt.allocPrint(self.allocator, "{f}", .{std.json.fmt(request, .{})});
+        const json_body = try self.allocator.print("{f}", .{std.json.fmt(request, .{})});
         defer self.allocator.free(json_body);
 
         const response = try self.makeRequest("TrentService.Decrypt", json_body);
@@ -213,7 +213,7 @@ pub const KMSClient = struct {
 
         // Build URL
         const endpoint = self.config.endpoint orelse blk: {
-            const default_endpoint = try std.fmt.allocPrint(self.allocator, "https://kms.{s}.amazonaws.com", .{self.config.region});
+            const default_endpoint = try self.allocator.print("https://kms.{s}.amazonaws.com", .{self.config.region});
             break :blk default_endpoint;
         };
         const should_free_endpoint = self.config.endpoint == null;
@@ -224,12 +224,12 @@ pub const KMSClient = struct {
         _ = curl.curl_easy_setopt(handle, .CURLOPT_URL, url_z.ptr);
 
         // Set AWS credentials
-        const userpwd = try std.fmt.allocPrint(self.allocator, "{s}:{s}\x00", .{ self.config.access_key, self.config.secret_key });
+        const userpwd = try self.allocator.print("{s}:{s}\x00", .{ self.config.access_key, self.config.secret_key });
         defer self.allocator.free(userpwd);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_USERPWD, userpwd.ptr);
 
         // Enable AWS SigV4 signing for KMS
-        const aws_sig = try std.fmt.allocPrint(self.allocator, "aws:amz:{s}:kms\x00", .{self.config.region});
+        const aws_sig = try self.allocator.print("aws:amz:{s}:kms\x00", .{self.config.region});
         defer self.allocator.free(aws_sig);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_AWS_SIGV4, aws_sig.ptr);
 
@@ -244,7 +244,7 @@ pub const KMSClient = struct {
 
         headers = curl.curl_slist_append(headers, "Content-Type: application/x-amz-json-1.1");
 
-        const target_header_str = try std.fmt.allocPrint(self.allocator, "X-Amz-Target: {s}", .{target});
+        const target_header_str = try self.allocator.print("X-Amz-Target: {s}", .{target});
         defer self.allocator.free(target_header_str);
         const target_header = try self.allocator.dupeSentinel(u8, target_header_str, 0);
         defer self.allocator.free(target_header);
@@ -253,7 +253,7 @@ pub const KMSClient = struct {
         // Add security token header for temporary credentials (STS/IRSA)
         var session_token_header: ?[:0]u8 = null;
         if (self.config.session_token) |token| {
-            const token_header_str = try std.fmt.allocPrint(self.allocator, "X-Amz-Security-Token: {s}", .{token});
+            const token_header_str = try self.allocator.print("X-Amz-Security-Token: {s}", .{token});
             defer self.allocator.free(token_header_str);
             session_token_header = try self.allocator.dupeSentinel(u8, token_header_str, 0);
             headers = curl.curl_slist_append(headers, session_token_header.?.ptr);

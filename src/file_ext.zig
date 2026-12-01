@@ -27,7 +27,7 @@ fn file_stat(mrb: ?*mruby.mrb_state, _: mruby.mrb_value) callconv(.c) mruby.mrb_
     const file = if (std.fs.path.isAbsolute(path))
         std.Io.Dir.openFileAbsolute(io, path, .{}) catch {
             const allocator = std.heap.c_allocator;
-            const err_msg = std.fmt.allocPrint(allocator, "No such file or directory - {s}\x00", .{path}) catch {
+            const err_msg = allocator.print("No such file or directory - {s}\x00", .{path}) catch {
                 const fallback_msg = mruby.mrb_str_new(state, "file not found", 14);
                 const exc_class = mruby.mrb_class_get(state, "RuntimeError");
                 mruby.mrb_raise(state, exc_class, mruby.mrb_str_to_cstr(state, fallback_msg));
@@ -41,7 +41,7 @@ fn file_stat(mrb: ?*mruby.mrb_state, _: mruby.mrb_value) callconv(.c) mruby.mrb_
     else
         std.Io.Dir.cwd().openFile(io, path, .{}) catch {
             const allocator = std.heap.c_allocator;
-            const err_msg = std.fmt.allocPrint(allocator, "No such file or directory - {s}\x00", .{path}) catch {
+            const err_msg = allocator.print("No such file or directory - {s}\x00", .{path}) catch {
                 const fallback_msg = mruby.mrb_str_new(state, "file not found", 14);
                 const exc_class = mruby.mrb_class_get(state, "RuntimeError");
                 mruby.mrb_raise(state, exc_class, mruby.mrb_str_to_cstr(state, fallback_msg));
@@ -119,7 +119,7 @@ fn file_mtime(mrb: ?*mruby.mrb_state, _: mruby.mrb_value) callconv(.c) mruby.mrb
         std.Io.Dir.openFileAbsolute(io, path, .{}) catch {
             // Raise Errno::ENOENT instead of returning nil
             const allocator = std.heap.c_allocator;
-            const err_msg = std.fmt.allocPrint(allocator, "No such file or directory - {s}\x00", .{path}) catch {
+            const err_msg = allocator.print("No such file or directory - {s}\x00", .{path}) catch {
                 const fallback_msg = mruby.mrb_str_new(state, "file not found", 14);
                 const exc_class = mruby.mrb_class_get(state, "RuntimeError");
                 mruby.mrb_raise(state, exc_class, mruby.mrb_str_to_cstr(state, fallback_msg));
@@ -134,7 +134,7 @@ fn file_mtime(mrb: ?*mruby.mrb_state, _: mruby.mrb_value) callconv(.c) mruby.mrb
         std.Io.Dir.cwd().openFile(io, path, .{}) catch {
             // Raise error for file not found
             const allocator = std.heap.c_allocator;
-            const err_msg = std.fmt.allocPrint(allocator, "No such file or directory - {s}\x00", .{path}) catch {
+            const err_msg = allocator.print("No such file or directory - {s}\x00", .{path}) catch {
                 const fallback_msg = mruby.mrb_str_new(state, "file not found", 14);
                 const exc_class = mruby.mrb_class_get(state, "RuntimeError");
                 mruby.mrb_raise(state, exc_class, mruby.mrb_str_to_cstr(state, fallback_msg));

@@ -190,7 +190,7 @@ pub const Resource = struct {
 
     fn getUnitPath(allocator: std.mem.Allocator, unit_name: []const u8) ![]const u8 {
         // Systemd unit files are typically in /etc/systemd/system/
-        return std.fmt.allocPrint(allocator, "/etc/systemd/system/{s}", .{unit_name});
+        return allocator.print("/etc/systemd/system/{s}", .{unit_name});
     }
 
     fn isUnitEnabled(allocator: std.mem.Allocator, unit_name: []const u8) !bool {

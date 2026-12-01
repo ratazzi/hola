@@ -237,7 +237,7 @@ pub const ProvisionRunner = struct {
         const res = &self.resources.items[index];
         if (res.resource != .remote_file) return;
 
-        const resource_id = try std.fmt.allocPrint(self.allocator, "{s}[{s}]", .{ res.id.type_name, res.id.name });
+        const resource_id = try self.allocator.print("{s}[{s}]", .{ res.id.type_name, res.id.name });
         defer self.allocator.free(resource_id);
 
         const task = download_mgr.getTask(resource_id) orelse return;
@@ -258,7 +258,7 @@ pub const ProvisionRunner = struct {
             const err_msg_owned = task.getError(self.allocator);
             defer if (err_msg_owned) |msg| self.allocator.free(msg);
             const err_msg = err_msg_owned orelse "Unknown error";
-            const msg = try std.fmt.allocPrint(self.allocator, "Download failed for {s}: {s}", .{ resource_id, err_msg });
+            const msg = try self.allocator.print("Download failed for {s}: {s}", .{ resource_id, err_msg });
             defer self.allocator.free(msg);
             base.recordProvisionErrorDetailSlice(msg);
             return error.DownloadFailed;
@@ -974,7 +974,7 @@ fn addMacosDefaultsResourceWithMetadata(
     const T = resources.macos_defaults.Resource;
     const Adapters = struct {
         fn buildId(allocator: std.mem.Allocator, res: *const T) !resources.ResourceId {
-            const id_str = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ res.domain, res.key });
+            const id_str = try allocator.print("{s}:{s}", .{ res.domain, res.key });
             defer allocator.free(id_str);
             return makeResourceId(allocator, "macos_defaults", id_str);
         }
@@ -1516,7 +1516,7 @@ fn convergeErrorStatus(mrb: *mruby.mrb_state, runner: *ProvisionRunner, err: any
     if (runner.last_failed_index) |index| {
         if (index < runner.resources.items.len) {
             const id = runner.resources.items[index].id;
-            const message = std.fmt.allocPrint(runner.allocator, "{s}[{s}]: {s}", .{ id.type_name, id.name, detail }) catch {
+            const message = runner.allocator.print("{s}[{s}]: {s}", .{ id.type_name, id.name, detail }) catch {
                 return statusPair(mrb, false, detail);
             };
             defer runner.allocator.free(message);
@@ -1555,7 +1555,7 @@ export fn zig_converge_phase(mrb: *mruby.mrb_state, self_value: mruby.mrb_value)
 
     const name = std.mem.span(mruby.mrb_str_to_cstr(mrb, name_value));
     if (!runner.hasPhase(name)) {
-        const message = std.fmt.allocPrint(runner.allocator, "unknown phase '{s}'", .{name}) catch return statusPair(mrb, false, "unknown phase");
+        const message = runner.allocator.print("unknown phase '{s}'", .{name}) catch return statusPair(mrb, false, "unknown phase");
         defer runner.allocator.free(message);
         return statusPair(mrb, false, message);
     }
@@ -1713,7 +1713,7 @@ export fn zig_load_file(mrb: *mruby.mrb_state, self_value: mruby.mrb_value) call
     const runner = currentRunnerOrNilValue() orelse return statusPair(mrb, false, "provision runner is not initialized");
     const path = std.mem.span(mruby.mrb_str_to_cstr(mrb, path_value));
     const source = std.Io.Dir.cwd().readFileAlloc(global_io.io(), path, runner.allocator, .unlimited) catch |err| {
-        const message = std.fmt.allocPrint(runner.allocator, "cannot load {s}: {s}", .{ path, @errorName(err) }) catch return statusPair(mrb, false, @errorName(err));
+        const message = runner.allocator.print("cannot load {s}: {s}", .{ path, @errorName(err) }) catch return statusPair(mrb, false, @errorName(err));
         defer runner.allocator.free(message);
         return statusPair(mrb, false, message);
     };
@@ -1872,7 +1872,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
 
     // Show section header
     if (opts.phase) |phase| {
-        const heading = try std.fmt.allocPrint(allocator, "Applying phase: {s}", .{phase});
+        const heading = try allocator.print("Applying phase: {s}", .{phase});
         defer allocator.free(heading);
         try display.showSection(heading);
     } else {
@@ -1983,12 +1983,12 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
             try std.Io.Dir.cwd().createDirPath(global_io.io(), temp_dir);
 
             // Generate temporary file path with slugified path
-            const temp_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ temp_dir, path_slug });
+            const temp_path = try allocator.print("{s}/{s}", .{ temp_dir, path_slug });
             defer allocator.free(temp_path);
 
             // Use full destination path for display
             const display_name = remote_res.path;
-            const resource_id = try std.fmt.allocPrint(allocator, "{s}[{s}]", .{ res.id.type_name, res.id.name });
+            const resource_id = try allocator.print("{s}[{s}]", .{ res.id.type_name, res.id.name });
             defer allocator.free(resource_id);
 
             // Create download task using new API
@@ -2002,7 +2002,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
             );
 
             // Set optional fields
-            task.mode = if (remote_res.attrs.mode) |mode| try std.fmt.allocPrint(allocator, "{o}", .{mode}) else null;
+            task.mode = if (remote_res.attrs.mode) |mode| try allocator.print("{o}", .{mode}) else null;
             task.checksum = if (remote_res.checksum) |checksum| try allocator.dupe(u8, checksum) else null;
             task.backup = if (remote_res.backup) |backup| try allocator.dupe(u8, backup) else null;
 
@@ -2085,7 +2085,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
         // Show final stats
         const stats = download_mgr.getStats();
         if (stats.failed > 0) {
-            const msg = try std.fmt.allocPrint(allocator, "{d} downloads failed", .{stats.failed});
+            const msg = try allocator.print("{d} downloads failed", .{stats.failed});
             defer allocator.free(msg);
             try display.showInfo(msg);
         }
@@ -2171,7 +2171,7 @@ test "Session.open exposes every resource through Hola::Resources" {
     try std.testing.expect(mruby.mrb_test(namespace_complete));
     try std.testing.expect(mruby.mrb_test(top_level_compat));
 
-    const script = try std.fmt.allocPrint(allocator, "Hola::Resources.file '{s}' do\n  content 'x'\nend", .{target});
+    const script = try allocator.print("Hola::Resources.file '{s}' do\n  content 'x'\nend", .{target});
     defer allocator.free(script);
     try session.evalString(script);
 
@@ -2297,7 +2297,7 @@ test "unphased and named phase resources converge independently" {
 
     const session = try Session.open(allocator, .{});
     defer session.close();
-    const script = try std.fmt.allocPrint(allocator,
+    const script = try allocator.print(
         \\file '{s}' do
         \\  content 'shared'
         \\end
@@ -2355,7 +2355,7 @@ test "Holafile imports phases as tasks without leaking the resource DSL" {
     const deploy_path = try std.fs.path.join(allocator, &.{ root, "deployed.txt" });
     defer allocator.free(deploy_path);
 
-    const recipe = try std.fmt.allocPrint(allocator,
+    const recipe = try allocator.print(
         \\phase :prepare
         \\file '{s}' do
         \\  content 'prepared'
@@ -2378,7 +2378,7 @@ test "Holafile imports phases as tasks without leaking the resource DSL" {
     try display.startTimer(session.runner.start_time);
     try session.loadTaskPrelude();
 
-    const holafile = try std.fmt.allocPrint(allocator,
+    const holafile = try allocator.print(
         \\$imported_phases = import_phases('{s}', :as => :app)
         \\file 'still-a-rake-file-task'
         \\task :workflow => 'app:prepare'
@@ -2444,7 +2444,7 @@ test "convergeFrom applies and records results once" {
 
     const session = try Session.open(allocator, .{});
     defer session.close();
-    const script = try std.fmt.allocPrint(allocator, "file '{s}' do\n  content 'x'\nend", .{target});
+    const script = try allocator.print("file '{s}' do\n  content 'x'\nend", .{target});
     defer allocator.free(script);
     try session.evalString(script);
 
@@ -2826,7 +2826,7 @@ test "Time.parse handles ISO 8601 / RFC 3339" {
     };
 
     for (cases) |c| {
-        const ruby = try std.fmt.allocPrint(std.testing.allocator, "$t = {s}", .{c.src});
+        const ruby = try std.testing.allocator.print("$t = {s}", .{c.src});
         defer std.testing.allocator.free(ruby);
         try mrb.evalString(ruby);
 
@@ -2848,7 +2848,7 @@ test "Time.parse handles ISO 8601 / RFC 3339" {
         "2026-05-09T08:41:20+9",
     };
     for (bad_inputs) |bad| {
-        const ruby = try std.fmt.allocPrint(std.testing.allocator, "$e = \"none\"; begin; Time.parse(\"{s}\"); rescue => err; $e = err.class.to_s; end", .{bad});
+        const ruby = try std.testing.allocator.print("$e = \"none\"; begin; Time.parse(\"{s}\"); rescue => err; $e = err.class.to_s; end", .{bad});
         defer std.testing.allocator.free(ruby);
         try mrb.evalString(ruby);
 

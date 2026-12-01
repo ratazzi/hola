@@ -172,8 +172,7 @@ fn runWithBootstrap(comptime Impl: type, allocator: std.mem.Allocator, opts: App
 
     // Check if provision.rb exists
     const script_path = resources_path orelse {
-        const msg = try std.fmt.allocPrint(
-            allocator,
+        const msg = try allocator.print(
             "No provision.rb found (searched in {s}/.config/hola, ~/.dotfiles/.config/hola, $HOME/.config/hola), skipping provision",
             .{opts.config_root},
         );
@@ -185,7 +184,7 @@ fn runWithBootstrap(comptime Impl: type, allocator: std.mem.Allocator, opts: App
 
     // Skip provision in dry-run mode
     if (opts.dry_run) {
-        const msg = try std.fmt.allocPrint(allocator, "Skipping provision (dry-run mode)", .{});
+        const msg = try allocator.print("Skipping provision (dry-run mode)", .{});
         defer allocator.free(msg);
         try display.showInfo(msg);
         return;
@@ -219,7 +218,7 @@ fn linkDotfiles(allocator: std.mem.Allocator, config_root: []const u8, dry_run: 
     const io = global_io.io();
     std.Io.Dir.accessAbsolute(io, config_root, .{}) catch |err| switch (err) {
         error.FileNotFound => {
-            const msg = try std.fmt.allocPrint(allocator, "Dotfiles directory not found: {s}, skipping dotfiles linking", .{config_root});
+            const msg = try allocator.print("Dotfiles directory not found: {s}, skipping dotfiles linking", .{config_root});
             defer allocator.free(msg);
             try display.showInfo(msg);
             return;
@@ -361,8 +360,7 @@ fn installBrewPackages(allocator: std.mem.Allocator, _: []const u8, display: *mo
     try args_list.append(allocator, "--force");
 
     command_runner.executeCommandWithLogging(allocator, args_list.items, null) catch |err| {
-        const warning_msg = try std.fmt.allocPrint(
-            allocator,
+        const warning_msg = try allocator.print(
             "Warning: Some Homebrew packages failed to install (error: {}). Continuing...",
             .{err},
         );
@@ -488,7 +486,7 @@ fn findMise(allocator: std.mem.Allocator) ![]const u8 {
         const expanded = if (path[0] == '~') blk: {
             const home = global_io.getEnvOwned(allocator, "HOME") catch continue;
             defer allocator.free(home);
-            break :blk try std.fmt.allocPrint(allocator, "{s}{s}", .{ home, path[1..] });
+            break :blk try allocator.print("{s}{s}", .{ home, path[1..] });
         } else try allocator.dupe(u8, path);
         defer allocator.free(expanded);
 

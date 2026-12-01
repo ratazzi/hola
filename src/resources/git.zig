@@ -451,16 +451,16 @@ pub const Resource = struct {
             return .{ .sha = try resolveRevision(allocator, repo, self.revision), .kind = .sha };
         }
         if (self.revision.len == 0 or std.mem.eql(u8, self.revision, "HEAD")) {
-            const ref = try std.fmt.allocPrint(allocator, "refs/remotes/{s}/HEAD", .{self.remote});
+            const ref = try allocator.print("refs/remotes/{s}/HEAD", .{self.remote});
             defer allocator.free(ref);
             return .{ .sha = try resolveRevision(allocator, repo, ref), .kind = .other };
         }
-        const tag_ref = try std.fmt.allocPrint(allocator, "refs/tags/{s}^{{}}", .{self.revision});
+        const tag_ref = try allocator.print("refs/tags/{s}^{{}}", .{self.revision});
         defer allocator.free(tag_ref);
         if (resolveRevision(allocator, repo, tag_ref)) |sha| {
             return .{ .sha = sha, .kind = .tag };
         } else |_| {}
-        const branch_ref = try std.fmt.allocPrint(allocator, "refs/remotes/{s}/{s}", .{ self.remote, self.revision });
+        const branch_ref = try allocator.print("refs/remotes/{s}/{s}", .{ self.remote, self.revision });
         defer allocator.free(branch_ref);
         if (resolveRevision(allocator, repo, branch_ref)) |sha| {
             return .{ .sha = sha, .kind = .branch };
@@ -527,7 +527,7 @@ pub const Resource = struct {
                 // git branch -u <remote>/<name> — Chef sets the upstream only
                 // for plain branch revisions, not for explicit checkout_branch.
                 if (self.checkout_branch == null and target.kind == .branch) {
-                    const upstream_c = try std.fmt.allocPrintSentinel(allocator, "{s}/{s}", .{ self.remote, name }, 0);
+                    const upstream_c = try allocator.printSentinel("{s}/{s}", .{ self.remote, name }, 0);
                     defer allocator.free(upstream_c);
                     if (c.git_branch_set_upstream(branch_ref, upstream_c.ptr) != 0) {
                         logger.warn("[git] failed to set upstream {s} for branch {s}", .{ upstream_c, name });
@@ -535,7 +535,7 @@ pub const Resource = struct {
                 }
 
                 // git checkout <name> (worktree is forced by the reset below)
-                const head_ref_c = try std.fmt.allocPrintSentinel(allocator, "refs/heads/{s}", .{name}, 0);
+                const head_ref_c = try allocator.printSentinel("refs/heads/{s}", .{name}, 0);
                 defer allocator.free(head_ref_c);
                 if (c.git_repository_set_head(repo, head_ref_c.ptr) != 0) return error.CheckoutFailed;
             }

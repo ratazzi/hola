@@ -31,7 +31,7 @@ pub const Completion = struct {
 test "remote request round trips secrets without shell interpretation" {
     const allocator = std.testing.allocator;
     const request = Request{ .script_path = "recipe.rb", .result_path = "../result.json", .secrets_json = "{\"key\":\"'$(secret)\\n\"}" };
-    const encoded = try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(request, .{})});
+    const encoded = try allocator.print("{f}", .{std.json.fmt(request, .{})});
     defer allocator.free(encoded);
     const parsed = try std.json.parseFromSlice(Request, allocator, encoded, .{});
     defer parsed.deinit();

@@ -377,7 +377,7 @@ pub fn getNetworkInterfaces(allocator: std.mem.Allocator) ![]NetworkInterface {
                 var addr: [4]u8 = undefined;
                 std.mem.writeInt(u32, &addr, @byteSwap(sockaddr_in.sin_addr.s_addr), .big);
 
-                const ip_str = try std.fmt.allocPrint(allocator, "{}.{}.{}.{}", .{ addr[0], addr[1], addr[2], addr[3] });
+                const ip_str = try allocator.print("{}.{}.{}.{}", .{ addr[0], addr[1], addr[2], addr[3] });
 
                 const flags = ifaddr.ifa_flags;
                 const is_up = (flags & c.IFF_UP) != 0;
@@ -766,7 +766,7 @@ fn getDefaultGatewayMacOS(allocator: std.mem.Allocator) !?DefaultGateway {
                     var addr: [4]u8 = undefined;
                     std.mem.writeInt(u32, &addr, @byteSwap(sin.sin_addr.s_addr), .big);
 
-                    const ip = try std.fmt.allocPrint(allocator, "{}.{}.{}.{}", .{ addr[0], addr[1], addr[2], addr[3] });
+                    const ip = try allocator.print("{}.{}.{}.{}", .{ addr[0], addr[1], addr[2], addr[3] });
 
                     // Get interface name using if_indextoname
                     const if_index = rt_msghdr.rtm_index;
@@ -825,7 +825,7 @@ fn getDefaultGatewayLinux(allocator: std.mem.Allocator) !?DefaultGateway {
             const c_val = @as(u8, @truncate((gateway_int >> 16) & 0xFF));
             const d = @as(u8, @truncate((gateway_int >> 24) & 0xFF));
 
-            const ip = try std.fmt.allocPrint(allocator, "{}.{}.{}.{}", .{ a, b, c_val, d });
+            const ip = try allocator.print("{}.{}.{}.{}", .{ a, b, c_val, d });
             const interface = try allocator.dupe(u8, iface_name);
 
             return DefaultGateway{
@@ -1302,7 +1302,7 @@ fn getMemoryInfoMacOS(allocator: std.mem.Allocator) !Memory {
     var mib_mem = [_]c_int{ c.CTL_HW, c.HW_MEMSIZE };
     if (c.sysctl(&mib_mem, 2, &total_mem, &total_mem_size, null, 0) == 0) {
         const total_mb = total_mem / (1024 * 1024);
-        memory.total = try std.fmt.allocPrint(allocator, "{d}MB", .{total_mb});
+        memory.total = try allocator.print("{d}MB", .{total_mb});
     }
 
     // Use vm_stat command to get memory statistics
@@ -1357,16 +1357,16 @@ fn getMemoryInfoMacOS(allocator: std.mem.Allocator) !Memory {
     }
 
     const active_mb = (active_pages * page_size) / (1024 * 1024);
-    memory.active = try std.fmt.allocPrint(allocator, "{d}MB", .{active_mb});
+    memory.active = try allocator.print("{d}MB", .{active_mb});
 
     const inactive_mb = (inactive_pages * page_size) / (1024 * 1024);
-    memory.inactive = try std.fmt.allocPrint(allocator, "{d}MB", .{inactive_mb});
+    memory.inactive = try allocator.print("{d}MB", .{inactive_mb});
 
     const wired_mb = (wired_pages * page_size) / (1024 * 1024);
-    memory.wired = try std.fmt.allocPrint(allocator, "{d}MB", .{wired_mb});
+    memory.wired = try allocator.print("{d}MB", .{wired_mb});
 
     const compressed_mb = (compressed_pages * page_size) / (1024 * 1024);
-    memory.compressed = try std.fmt.allocPrint(allocator, "{d}MB", .{compressed_mb});
+    memory.compressed = try allocator.print("{d}MB", .{compressed_mb});
 
     // Parse total memory to calculate free like Chef Ohai does
     // Free = Total - Active - Inactive
@@ -1374,11 +1374,11 @@ fn getMemoryInfoMacOS(allocator: std.mem.Allocator) !Memory {
     if (std.mem.indexOf(u8, total_str, "MB")) |mb_pos| {
         const total_mb = std.fmt.parseInt(u64, total_str[0..mb_pos], 10) catch 0;
         const calculated_free = total_mb - active_mb - inactive_mb;
-        memory.free = try std.fmt.allocPrint(allocator, "{d}MB", .{calculated_free});
+        memory.free = try allocator.print("{d}MB", .{calculated_free});
     } else {
         // Fallback to actual free pages if total parsing fails
         const free_mb = (free_pages * page_size) / (1024 * 1024);
-        memory.free = try std.fmt.allocPrint(allocator, "{d}MB", .{free_mb});
+        memory.free = try allocator.print("{d}MB", .{free_mb});
     }
 
     return memory;
@@ -1391,7 +1391,7 @@ fn convertKBtoMB(allocator: std.mem.Allocator, value_str: []const u8) ![]const u
     const kb_str = parts.next() orelse return allocator.dupe(u8, "0MB");
     const kb_value = std.fmt.parseInt(u64, kb_str, 10) catch return allocator.dupe(u8, "0MB");
     const mb_value = kb_value / 1024;
-    return std.fmt.allocPrint(allocator, "{d}MB", .{mb_value});
+    return allocator.print("{d}MB", .{mb_value});
 }
 
 /// Get memory information on Linux by reading /proc/meminfo

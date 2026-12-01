@@ -30,7 +30,7 @@ fn printNodeInfo(allocator: std.mem.Allocator) !void {
     const node = try node_info.getNodeInfo(allocator);
     defer node.deinit(allocator);
 
-    const json_str = try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(node, .{ .whitespace = .indent_2 })});
+    const json_str = try allocator.print("{f}", .{std.json.fmt(node, .{ .whitespace = .indent_2 })});
     defer allocator.free(json_str);
 
     const io = global_io.io();

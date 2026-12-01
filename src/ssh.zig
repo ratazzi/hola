@@ -317,7 +317,7 @@ pub const Client = struct {
 fn connectSocket(allocator: std.mem.Allocator, host: []const u8, port: u16) !c_int {
     const name = try allocator.dupeSentinel(u8, host, 0);
     defer allocator.free(name);
-    const service = try std.fmt.allocPrintSentinel(allocator, "{d}", .{port}, 0);
+    const service = try allocator.printSentinel("{d}", .{port}, 0);
     defer allocator.free(service);
     var hints = std.mem.zeroes(c.struct_addrinfo);
     hints.ai_socktype = c.SOCK_STREAM;

@@ -135,7 +135,7 @@ pub const Resource = struct {
         const alloc = std.heap.c_allocator;
 
         // Extract to temp dir first to get clean file list
-        const tmp_dir_path = std.fmt.allocPrint(alloc, "/tmp/hola-extract-all-{d}", .{std.Io.Timestamp.now(io, .real).toNanoseconds()}) catch return error.OutOfMemory;
+        const tmp_dir_path = alloc.print("/tmp/hola-extract-all-{d}", .{std.Io.Timestamp.now(io, .real).toNanoseconds()}) catch return error.OutOfMemory;
         defer alloc.free(tmp_dir_path);
         try makeDirRecursive(tmp_dir_path);
         defer std.Io.Dir.cwd().deleteTree(io, tmp_dir_path) catch {};
@@ -184,7 +184,7 @@ pub const Resource = struct {
         const alloc = std.heap.c_allocator;
 
         // Create temp directory
-        const tmp_dir_path = std.fmt.allocPrint(alloc, "/tmp/hola-extract-{d}", .{std.Io.Timestamp.now(io, .real).toNanoseconds()}) catch return error.OutOfMemory;
+        const tmp_dir_path = alloc.print("/tmp/hola-extract-{d}", .{std.Io.Timestamp.now(io, .real).toNanoseconds()}) catch return error.OutOfMemory;
         defer alloc.free(tmp_dir_path);
 
         std.Io.Dir.cwd().createDir(io, tmp_dir_path, .default_dir) catch |err| switch (err) {
@@ -487,7 +487,7 @@ fn buildFingerprint(alloc: std.mem.Allocator, archive_path: []const u8) ?[]const
     const archive_file = std.Io.Dir.openFileAbsolute(io, archive_path, .{}) catch return null;
     defer archive_file.close(io);
     const stat = archive_file.stat(io) catch return null;
-    return std.fmt.allocPrint(alloc, "{s}\t{d}\t{d}", .{ archive_path, stat.size, stat.mtime.toNanoseconds() }) catch null;
+    return alloc.print("{s}\t{d}\t{d}", .{ archive_path, stat.size, stat.mtime.toNanoseconds() }) catch null;
 }
 
 /// Check marker: fingerprint must match AND all recorded files must still exist.

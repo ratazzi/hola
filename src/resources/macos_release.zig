@@ -309,7 +309,7 @@ pub const XcodeBuild = struct {
         if (self.clean) try argv.append(allocator, "clean");
         try argv.append(allocator, @tagName(self.action));
         for (self.settings.items) |setting| {
-            try argv.append(allocator, try std.fmt.allocPrint(allocator, "{s}={s}", .{ setting.key, setting.value }));
+            try argv.append(allocator, try allocator.print("{s}={s}", .{ setting.key, setting.value }));
         }
         try argv.appendSlice(allocator, self.extra_args.items);
     }
@@ -431,7 +431,7 @@ pub const SigningCertificate = struct {
         const decoded_len = std.base64.standard.Decoder.calcSizeForSlice(cleaned.items) catch return error.InvalidCertificateBase64;
         const decoded = try allocator.alloc(u8, decoded_len);
         std.base64.standard.Decoder.decode(decoded, cleaned.items) catch return error.InvalidCertificateBase64;
-        const path = try std.fmt.allocPrint(allocator, "/tmp/hola-signing-{d}.p12", .{std.Io.Timestamp.now(global_io.io(), .real).toNanoseconds()});
+        const path = try allocator.print("/tmp/hola-signing-{d}.p12", .{std.Io.Timestamp.now(global_io.io(), .real).toNanoseconds()});
         try std.Io.Dir.cwd().writeFile(global_io.io(), .{ .sub_path = path, .data = decoded });
         try base.applyFileAttributes(path, .{ .mode = 0o600 });
         return path;
@@ -550,11 +550,11 @@ pub const Codesign = struct {
         if (std.mem.eql(u8, self.identity, "-")) {
             if (std.mem.indexOf(u8, metadata, "Signature=adhoc") == null) return false;
         } else if (self.identity.len != 40) {
-            const authority = try std.fmt.allocPrint(allocator, "Authority={s}", .{self.identity});
+            const authority = try allocator.print("Authority={s}", .{self.identity});
             if (std.mem.indexOf(u8, metadata, authority) == null) return false;
         }
         if (self.identifier) |identifier| {
-            const expected = try std.fmt.allocPrint(allocator, "Identifier={s}", .{identifier});
+            const expected = try allocator.print("Identifier={s}", .{identifier});
             if (std.mem.indexOf(u8, metadata, expected) == null) return false;
         }
         if (self.options.items.len > 0 and supportsCodeOptions(self.path) and std.mem.indexOf(u8, metadata, "runtime") == null) return false;
@@ -719,12 +719,12 @@ pub const Dmg = struct {
         try ensureParent(self.path);
 
         const timestamp = std.Io.Timestamp.now(io, .real).toNanoseconds();
-        const stage = try std.fmt.allocPrint(allocator, "/tmp/hola-dmg-stage-{d}", .{timestamp});
-        const mount = try std.fmt.allocPrint(allocator, "/tmp/hola-dmg-mount-{d}", .{timestamp});
+        const stage = try allocator.print("/tmp/hola-dmg-stage-{d}", .{timestamp});
+        const mount = try allocator.print("/tmp/hola-dmg-mount-{d}", .{timestamp});
         const parent = std.fs.path.dirname(self.path) orelse ".";
         const basename = std.fs.path.basename(self.path);
-        const partial = try std.fs.path.join(allocator, &.{ parent, try std.fmt.allocPrint(allocator, ".{s}.hola-{d}.dmg", .{ basename, timestamp }) });
-        const writable = try std.fs.path.join(allocator, &.{ parent, try std.fmt.allocPrint(allocator, ".{s}.hola-{d}.writable.dmg", .{ basename, timestamp }) });
+        const partial = try std.fs.path.join(allocator, &.{ parent, try allocator.print(".{s}.hola-{d}.dmg", .{ basename, timestamp }) });
+        const writable = try std.fs.path.join(allocator, &.{ parent, try allocator.print(".{s}.hola-{d}.writable.dmg", .{ basename, timestamp }) });
         try std.Io.Dir.cwd().createDirPath(io, stage);
         try std.Io.Dir.cwd().createDirPath(io, mount);
         defer std.Io.Dir.cwd().deleteTree(io, stage) catch {};

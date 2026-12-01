@@ -122,11 +122,11 @@ pub const Resource = struct {
         if (takes_user_options) {
             if (self.uid) |uid| {
                 try argv.append(allocator, "-u");
-                try argv.append(allocator, try std.fmt.allocPrint(allocator, "{d}", .{uid}));
+                try argv.append(allocator, try allocator.print("{d}", .{uid}));
             }
             if (self.gid) |gid| {
                 try argv.append(allocator, "-g");
-                try argv.append(allocator, try std.fmt.allocPrint(allocator, "{d}", .{gid}));
+                try argv.append(allocator, try allocator.print("{d}", .{gid}));
             }
             if (self.comment) |comment| {
                 try argv.append(allocator, "-c");

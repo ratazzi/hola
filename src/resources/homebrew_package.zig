@@ -216,9 +216,9 @@ pub const Resource = struct {
         const base_opts = "--quiet";
 
         if (self.options) |opts| {
-            return try std.fmt.allocPrint(allocator, "brew install {s} {s} {s}", .{ base_opts, opts, pkg_list });
+            return try allocator.print("brew install {s} {s} {s}", .{ base_opts, opts, pkg_list });
         } else {
-            return try std.fmt.allocPrint(allocator, "brew install {s} {s}", .{ base_opts, pkg_list });
+            return try allocator.print("brew install {s} {s}", .{ base_opts, pkg_list });
         }
     }
 
@@ -229,9 +229,9 @@ pub const Resource = struct {
         const base_opts = "--quiet";
 
         if (self.options) |opts| {
-            return try std.fmt.allocPrint(allocator, "brew uninstall {s} {s} {s}", .{ base_opts, opts, pkg_list });
+            return try allocator.print("brew uninstall {s} {s} {s}", .{ base_opts, opts, pkg_list });
         } else {
-            return try std.fmt.allocPrint(allocator, "brew uninstall {s} {s}", .{ base_opts, pkg_list });
+            return try allocator.print("brew uninstall {s} {s}", .{ base_opts, pkg_list });
         }
     }
 
@@ -242,9 +242,9 @@ pub const Resource = struct {
         const base_opts = "--quiet";
 
         if (self.options) |opts| {
-            return try std.fmt.allocPrint(allocator, "brew upgrade {s} {s} {s}", .{ base_opts, opts, pkg_list });
+            return try allocator.print("brew upgrade {s} {s} {s}", .{ base_opts, opts, pkg_list });
         } else {
-            return try std.fmt.allocPrint(allocator, "brew upgrade {s} {s}", .{ base_opts, pkg_list });
+            return try allocator.print("brew upgrade {s} {s}", .{ base_opts, pkg_list });
         }
     }
 };
@@ -252,7 +252,7 @@ pub const Resource = struct {
 /// Check if a Homebrew package is installed
 fn isInstalled(allocator: std.mem.Allocator, name: []const u8) !bool {
     // Check if package is installed via: brew list --versions <package>
-    const cmd = try std.fmt.allocPrint(allocator, "brew list --versions {s} 2>/dev/null", .{name});
+    const cmd = try allocator.print("brew list --versions {s} 2>/dev/null", .{name});
     defer allocator.free(cmd);
 
     const result = try std.process.run(allocator, global_io.io(), .{

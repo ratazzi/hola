@@ -852,7 +852,7 @@ pub fn getGroupId(groupname: []const u8) !std.posix.gid_t {
 /// If the original file doesn't exist, returns error.FileNotFound
 pub fn createBackup(allocator: std.mem.Allocator, file_path: []const u8, backup_ext: []const u8) !void {
     const io = global_io.io();
-    const backup_path = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ file_path, backup_ext });
+    const backup_path = try allocator.print("{s}.{s}", .{ file_path, backup_ext });
     defer allocator.free(backup_path);
 
     // Open original file for reading

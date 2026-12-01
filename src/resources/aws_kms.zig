@@ -343,7 +343,7 @@ pub const Resource = struct {
         defer arena.deinit();
         const temp_allocator = arena.allocator();
 
-        const temp_name = try std.fmt.allocPrint(temp_allocator, ".hola-kms-{d}-{d}", .{ timestamp, pid });
+        const temp_name = try temp_allocator.print(".hola-kms-{d}-{d}", .{ timestamp, pid });
         const temp_path = if (dir_path) |d|
             try std.fs.path.join(temp_allocator, &.{ d, temp_name })
         else

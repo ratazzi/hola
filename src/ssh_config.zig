@@ -454,12 +454,12 @@ test "IdentityFile accumulates in order, drops none and expands tokens" {
     );
     var config = try fixture.load("config", "box");
     defer config.deinit(testing.allocator);
-    const first = try std.fmt.allocPrint(testing.allocator, "{s}/.ssh/deploy@box.internal:2200", .{fixture.home});
+    const first = try testing.allocator.print("{s}/.ssh/deploy@box.internal:2200", .{fixture.home});
     defer testing.allocator.free(first);
-    const second = try std.fmt.allocPrint(testing.allocator, "{s}/.ssh/box-me-%", .{fixture.home});
+    const second = try testing.allocator.print("{s}/.ssh/box-me-%", .{fixture.home});
     defer testing.allocator.free(second);
     try expectFiles(&.{ first, second, "/keys/with space", "/keys/second" }, config.identity_files);
-    const known = try std.fmt.allocPrint(testing.allocator, "{s}/known/box.internal", .{fixture.home});
+    const known = try testing.allocator.print("{s}/known/box.internal", .{fixture.home});
     defer testing.allocator.free(known);
     try testing.expectEqualStrings(known, config.user_known_hosts_file.?);
 }

@@ -31,7 +31,7 @@ pub fn installPackages(
     const io = global_io.io();
     const file = std.Io.Dir.openFileAbsolute(io, apt_list_path, .{}) catch |err| switch (err) {
         error.FileNotFound => {
-            const msg = try std.fmt.allocPrint(allocator, "No packages.apt.txt found in {s}, skipping apt install", .{config_root});
+            const msg = try allocator.print("No packages.apt.txt found in {s}, skipping apt install", .{config_root});
             defer allocator.free(msg);
             try display.showInfo(msg);
             return;
@@ -84,8 +84,7 @@ pub fn installPackages(
     }
 
     command_runner.executeCommandWithLogging(allocator, args_list.items, null) catch |err| {
-        const warning_msg = try std.fmt.allocPrint(
-            allocator,
+        const warning_msg = try allocator.print(
             "Warning: Some apt packages failed to install (error: {}). Continuing...",
             .{err},
         );

@@ -133,7 +133,7 @@ pub const Client = struct {
                 const path = req.url[s3_prefix.len..];
                 const endpoint = req.auth.?.aws_endpoint.?;
                 // Build full URL: endpoint/bucket/path
-                break :blk try std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ endpoint, path });
+                break :blk try self.allocator.print("{s}/{s}", .{ endpoint, path });
             }
             break :blk try self.allocator.dupe(u8, req.url);
         } else blk: {
@@ -173,7 +173,7 @@ pub const Client = struct {
         if (req.headers) |headers| {
             var it = headers.iterator();
             while (it.next()) |entry| {
-                const header_str = try std.fmt.allocPrint(self.allocator, "{s}: {s}\x00", .{ entry.key_ptr.*, entry.value_ptr.* });
+                const header_str = try self.allocator.print("{s}: {s}\x00", .{ entry.key_ptr.*, entry.value_ptr.* });
                 defer self.allocator.free(header_str);
                 const header_z: [*:0]const u8 = @ptrCast(header_str.ptr);
                 header_list = curl.curl_slist_append(header_list, header_z);
@@ -239,9 +239,9 @@ pub const Client = struct {
                     // Username/password for SFTP/SCP
                     if (auth.username) |username| {
                         const userpwd_str = if (auth.password) |password|
-                            try std.fmt.allocPrint(self.allocator, "{s}:{s}", .{ username, password })
+                            try self.allocator.print("{s}:{s}", .{ username, password })
                         else
-                            try std.fmt.allocPrint(self.allocator, "{s}:", .{username});
+                            try self.allocator.print("{s}:", .{username});
                         defer self.allocator.free(userpwd_str);
                         const userpwd_z = try self.allocator.dupeSentinel(u8, userpwd_str, 0);
                         defer self.allocator.free(userpwd_z);
@@ -275,14 +275,14 @@ pub const Client = struct {
                     // AWS credentials for S3
                     if (auth.aws_access_key_id) |access_key| {
                         if (auth.aws_secret_access_key) |secret_key| {
-                            const userpwd_str = try std.fmt.allocPrint(self.allocator, "{s}:{s}", .{ access_key, secret_key });
+                            const userpwd_str = try self.allocator.print("{s}:{s}", .{ access_key, secret_key });
                             defer self.allocator.free(userpwd_str);
                             const userpwd_z = try self.allocator.dupeSentinel(u8, userpwd_str, 0);
                             defer self.allocator.free(userpwd_z);
                             _ = curl.curl_easy_setopt(handle, .CURLOPT_USERPWD, userpwd_z.ptr);
 
                             // Enable AWS SigV4 signing
-                            const aws_sig_str = try std.fmt.allocPrint(self.allocator, "aws:amz:{s}:s3", .{auth.aws_region});
+                            const aws_sig_str = try self.allocator.print("aws:amz:{s}:s3", .{auth.aws_region});
                             defer self.allocator.free(aws_sig_str);
                             const aws_sig_z = try self.allocator.dupeSentinel(u8, aws_sig_str, 0);
                             defer self.allocator.free(aws_sig_z);

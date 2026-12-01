@@ -103,7 +103,7 @@ fn applyEdit(res: Resource) !bool {
     }
 
     if (res.backup) {
-        const backup_path = try std.fmt.allocPrint(res.allocator, "{s}.bak", .{res.path});
+        const backup_path = try res.allocator.print("{s}.bak", .{res.path});
         defer res.allocator.free(backup_path);
         std.Io.Dir.copyFileAbsolute(res.path, backup_path, io, .{}) catch |err| {
             logger.warn("Failed to create backup {s}: {}", .{ backup_path, err });
@@ -259,7 +259,7 @@ fn writeFile(res: Resource, content: []const u8) !void {
     const timestamp = std.Io.Timestamp.now(io, .real).toNanoseconds();
     const pid = std.c.getpid();
 
-    const temp_name = try std.fmt.allocPrint(res.allocator, ".hola-file-edit-{d}-{d}", .{ timestamp, pid });
+    const temp_name = try res.allocator.print(".hola-file-edit-{d}-{d}", .{ timestamp, pid });
     defer res.allocator.free(temp_name);
 
     const temp_path = if (dir_path) |d|

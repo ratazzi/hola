@@ -476,7 +476,7 @@ pub const Resource = struct {
         const io = global_io.io();
 
         // Prepare command for shell execution
-        const shell_cmd = try std.fmt.allocPrint(temp_allocator, "{s}", .{ctx.command});
+        const shell_cmd = try temp_allocator.print("{s}", .{ctx.command});
 
         // Set environment variables if specified
         // Note: env_map must live until child.wait() completes
@@ -625,10 +625,10 @@ pub const Resource = struct {
         } else logger.Level.info;
 
         const exit_msg = if (result.timed_out) blk: {
-            const msg = try std.fmt.allocPrint(allocator, " (timeout: {d}s)", .{self.timeout_s});
+            const msg = try allocator.print(" (timeout: {d}s)", .{self.timeout_s});
             break :blk msg;
         } else if (exit_code) |code| blk: {
-            const msg = try std.fmt.allocPrint(allocator, " (exit: {d})", .{code});
+            const msg = try allocator.print(" (exit: {d})", .{code});
             break :blk msg;
         } else try allocator.dupe(u8, "");
         defer allocator.free(exit_msg);
@@ -701,7 +701,7 @@ pub const Resource = struct {
 
         if (stderr_trimmed.len == 0) return try std.heap.c_allocator.dupe(u8, stdout_trimmed);
         if (stdout_trimmed.len == 0) return try std.heap.c_allocator.dupe(u8, stderr_trimmed);
-        return try std.fmt.allocPrint(std.heap.c_allocator, "{s}\n{s}", .{ stdout_trimmed, stderr_trimmed });
+        return try std.heap.c_allocator.print("{s}\n{s}", .{ stdout_trimmed, stderr_trimmed });
     }
 };
 

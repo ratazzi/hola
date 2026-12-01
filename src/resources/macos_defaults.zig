@@ -318,7 +318,7 @@ pub const Resource = struct {
         defer arena.deinit();
         const arena_alloc = arena.allocator();
 
-        const cmd = try std.fmt.allocPrint(arena_alloc, "defaults read {s} {s}", .{ domain, key });
+        const cmd = try arena_alloc.print("defaults read {s} {s}", .{ domain, key });
         const run_result = try std.process.run(arena_alloc, global_io.io(), .{
             .argv = &[_][]const u8{ "/bin/sh", "-c", cmd },
             .stdout_limit = .limited(1024),

@@ -142,7 +142,7 @@ pub const Resource = struct {
         }
 
         if (self.supports_remount) {
-            const remount_opts = try std.fmt.allocPrint(allocator, "remount,{s}", .{self.options});
+            const remount_opts = try allocator.print("remount,{s}", .{self.options});
             _ = try runCommand(allocator, &[_][]const u8{ "/bin/mount", "-o", remount_opts, self.mount_point });
         } else {
             _ = try runCommand(allocator, &[_][]const u8{ "/bin/umount", self.mount_point });
@@ -180,8 +180,7 @@ pub const Resource = struct {
         const allocator = arena.allocator();
 
         const device_str = try self.fstabDeviceString(allocator);
-        const new_line = try std.fmt.allocPrint(
-            allocator,
+        const new_line = try allocator.print(
             "{s}\t{s}\t{s}\t{s}\t{d}\t{d}",
             .{ device_str, self.mount_point, self.fstype, self.options, self.dump, self.pass },
         );
@@ -306,8 +305,8 @@ pub const Resource = struct {
 
     pub fn fstabDeviceString(self: Resource, allocator: std.mem.Allocator) ![]const u8 {
         return switch (self.device_type) {
-            .uuid => try std.fmt.allocPrint(allocator, "UUID={s}", .{self.device}),
-            .label => try std.fmt.allocPrint(allocator, "LABEL={s}", .{self.device}),
+            .uuid => try allocator.print("UUID={s}", .{self.device}),
+            .label => try allocator.print("LABEL={s}", .{self.device}),
             .device => try allocator.dupe(u8, self.device),
         };
     }

@@ -41,7 +41,7 @@ pub const ResourceId = struct {
     }
 
     pub fn toString(self: ResourceId, allocator: std.mem.Allocator) ![]const u8 {
-        return std.fmt.allocPrint(allocator, "{s}[{s}]", .{ self.type_name, self.name });
+        return allocator.print("{s}[{s}]", .{ self.type_name, self.name });
     }
 
     /// Parse "type[name]" string

@@ -19,14 +19,12 @@ pub fn notify(allocator: std.mem.Allocator, title: []const u8, subtitle: ?[]cons
         const subtitle_escaped = try escapeAppleScriptString(allocator, sub);
         defer allocator.free(subtitle_escaped);
 
-        script = try std.fmt.allocPrint(
-            allocator,
+        script = try allocator.print(
             "display notification \"{s}\" with title \"{s}\" subtitle \"{s}\"",
             .{ body_escaped, title_escaped, subtitle_escaped },
         );
     } else {
-        script = try std.fmt.allocPrint(
-            allocator,
+        script = try allocator.print(
             "display notification \"{s}\" with title \"{s}\"",
             .{ body_escaped, title_escaped },
         );
@@ -67,7 +65,7 @@ fn escapeAppleScriptString(allocator: std.mem.Allocator, input: []const u8) ![]c
 
 /// Convenience function: notify when apply completes
 pub fn notifyApplyComplete(allocator: std.mem.Allocator, duration_seconds: f64) !void {
-    const body = try std.fmt.allocPrint(allocator, "System configuration completed in {d:.1}s", .{duration_seconds});
+    const body = try allocator.print("System configuration completed in {d:.1}s", .{duration_seconds});
     defer allocator.free(body);
 
     try notifySimple(allocator, "Hola Apply Complete", body);
@@ -75,7 +73,7 @@ pub fn notifyApplyComplete(allocator: std.mem.Allocator, duration_seconds: f64) 
 
 /// Convenience function: notify when provision completes
 pub fn notifyProvisionComplete(allocator: std.mem.Allocator, updated: usize, skipped: usize) !void {
-    const body = try std.fmt.allocPrint(allocator, "{d} updated, {d} skipped", .{ updated, skipped });
+    const body = try allocator.print("{d} updated, {d} skipped", .{ updated, skipped });
     defer allocator.free(body);
 
     try notify(allocator, "Hola Provision Complete", "✅ Configuration Applied", body);

@@ -137,7 +137,7 @@ fn printMainHelp(unknown: ?[]const u8) !void {
     const gpa = std.heap.page_allocator;
 
     if (unknown) |cmd| {
-        const error_msg = try std.fmt.allocPrint(gpa, "Unknown command or task \"{s}\"", .{cmd});
+        const error_msg = try gpa.print("Unknown command or task \"{s}\"", .{cmd});
         defer gpa.free(error_msg);
         help_formatter.HelpFormatter.printError(error_msg);
         help_formatter.HelpFormatter.newline();
@@ -145,8 +145,7 @@ fn printMainHelp(unknown: ?[]const u8) !void {
 
     // Header with branding and version info (Bun style)
     const ansi_constants = @import("ansi_constants.zig");
-    const version_info = std.fmt.allocPrint(
-        gpa,
+    const version_info = gpa.print(
         "Brewfile + mise.toml + dotfiles = your dev environment {s}({s}+{s}){s}",
         .{ ansi_constants.ANSI.DIM, build_options.version, build_options.git_commit, ansi_constants.ANSI.RESET },
     ) catch "Brewfile + mise.toml + dotfiles = your dev environment";

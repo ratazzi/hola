@@ -237,5 +237,5 @@ pub fn parseVersion(version_num: c_uint) struct { major: u8, minor: u8, patch: u
 pub fn getVersionNumber(allocator: std.mem.Allocator) ![]const u8 {
     const info = getVersionInfo();
     const ver = parseVersion(info.version_num);
-    return std.fmt.allocPrint(allocator, "{d}.{d}.{d}", .{ ver.major, ver.minor, ver.patch });
+    return allocator.print("{d}.{d}.{d}", .{ ver.major, ver.minor, ver.patch });
 }
