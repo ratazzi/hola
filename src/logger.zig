@@ -132,7 +132,7 @@ pub const Logger = struct {
     /// Write formatted message to log file
     pub fn writeFmt(self: *Self, comptime fmt: []const u8, args: anytype) !void {
         if (!self.enabled) return;
-        const msg = try std.fmt.allocPrint(self.allocator, fmt, args);
+        const msg = try self.allocator.print(fmt, args);
         defer self.allocator.free(msg);
         try self.write(msg);
     }
@@ -166,12 +166,11 @@ pub const Logger = struct {
         });
 
         // Format message with allocation
-        const msg = try std.fmt.allocPrint(self.allocator, fmt, args);
+        const msg = try self.allocator.print(fmt, args);
         defer self.allocator.free(msg);
 
         // Format full message: [HH:MM:SS.uuuuuu] [LEVEL] message\n
-        const full_msg = try std.fmt.allocPrint(
-            self.allocator,
+        const full_msg = try self.allocator.print(
             "[{s}] {s}{s}\n",
             .{ time_str, prefix_str, msg },
         );

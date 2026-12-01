@@ -281,8 +281,7 @@ fn processTask(mgr: *Manager, task_index: usize) void {
             mgr.allocator.dupe(u8, detail) catch null
         else blk: {
             var url_buf: [512]u8 = undefined;
-            break :blk std.fmt.allocPrint(
-                mgr.allocator,
+            break :blk mgr.allocator.print(
                 "Download failed: {s} - {s}",
                 .{ @errorName(err), utils.maskUrlPassword(task.url, &url_buf) },
             ) catch null;
@@ -307,8 +306,7 @@ fn processTask(mgr: *Manager, task_index: usize) void {
             const err_msg_owned = if (downloader.getLastDownloadError()) |detail|
                 mgr.allocator.dupe(u8, detail) catch null
             else
-                std.fmt.allocPrint(
-                    mgr.allocator,
+                mgr.allocator.print(
                     "Checksum verification failed: {s}",
                     .{@errorName(err)},
                 ) catch null;
@@ -349,7 +347,7 @@ test "Manager task queue operations" {
 
     // Add multiple tasks
     for (0..3) |i| {
-        const id = try std.fmt.allocPrint(allocator, "task-{d}", .{i});
+        const id = try allocator.print("task-{d}", .{i});
         defer allocator.free(id);
         const task = try Task.init(
             allocator,

@@ -149,7 +149,7 @@ pub fn run(allocator: std.mem.Allocator, iter: *std.process.Args.Iterator) !void
 
         try checkCloneDestination(clone_dest);
 
-        const github_url = try std.fmt.allocPrint(allocator, "git@github.com:{s}.git", .{github_repo});
+        const github_url = try allocator.print("git@github.com:{s}.git", .{github_repo});
         defer allocator.free(github_url);
 
         if (!dry_run) {

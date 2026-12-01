@@ -336,7 +336,7 @@ pub const Resource = struct {
     fn findPreDownloadedFile(self: Resource, allocator: std.mem.Allocator) !?[]const u8 {
         const io = global_io.io();
         const manager = http.download.Manager.getCurrent() orelse return null;
-        const resource_id = try std.fmt.allocPrint(allocator, "remote_file[{s}]", .{self.path});
+        const resource_id = try allocator.print("remote_file[{s}]", .{self.path});
         defer allocator.free(resource_id);
         const task = manager.getTask(resource_id) orelse return null;
         if (task.status.load(.acquire) != .completed or !std.mem.eql(u8, task.url, self.source)) return null;
@@ -420,7 +420,7 @@ pub const Resource = struct {
 
     fn downloadDirect(self: Resource, allocator: std.mem.Allocator, previous_etag: ?[]const u8, previous_last_modified: ?[]const u8) !DownloadOutcome {
         const io = global_io.io();
-        const temp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{self.path});
+        const temp_path = try allocator.print("{s}.tmp", .{self.path});
         defer allocator.free(temp_path);
 
         // Parse headers from JSON if provided
@@ -665,7 +665,7 @@ test "remote file create follows a symlinked parent directory" {
     defer allocator.free(destination);
     const source_path = try tmp.dir.realPathFileAlloc(io, "source.json", allocator);
     defer allocator.free(source_path);
-    const source_url = try std.fmt.allocPrint(allocator, "file://{s}", .{source_path});
+    const source_url = try allocator.print("file://{s}", .{source_path});
     defer allocator.free(source_url);
 
     var resource = Resource{
@@ -839,7 +839,7 @@ pub fn zigAddResource(
         defer json_helpers.freeJsonValue(allocator, &json_value);
 
         // Format as JSON string
-        const json_str = std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(json_value, .{})}) catch return mruby.mrb_nil_value();
+        const json_str = allocator.print("{f}", .{std.json.fmt(json_value, .{})}) catch return mruby.mrb_nil_value();
         break :blk json_str;
     };
 

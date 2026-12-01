@@ -176,7 +176,7 @@ pub const Resource = struct {
         const dir_path = std.fs.path.dirname(self.path);
         const timestamp = std.Io.Timestamp.now(io, .real).toNanoseconds();
         const pid = std.c.getpid();
-        const temp_name = try std.fmt.allocPrint(allocator, ".hola-tmp-{d}-{d}", .{ timestamp, pid });
+        const temp_name = try allocator.print(".hola-tmp-{d}-{d}", .{ timestamp, pid });
         const temp_path = if (dir_path) |d|
             try std.fs.path.join(allocator, &.{ d, temp_name })
         else

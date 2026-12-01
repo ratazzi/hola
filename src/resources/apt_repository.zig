@@ -122,9 +122,9 @@ pub const Resource = struct {
             } else {
                 // Auto-detect key format: download to temp, check format, then move
                 // Check if either .gpg or .asc already exists
-                const gpg_path = try std.fmt.allocPrint(allocator, "/etc/apt/keyrings/{s}.gpg", .{self.name});
+                const gpg_path = try allocator.print("/etc/apt/keyrings/{s}.gpg", .{self.name});
                 defer allocator.free(gpg_path);
-                const asc_path = try std.fmt.allocPrint(allocator, "/etc/apt/keyrings/{s}.asc", .{self.name});
+                const asc_path = try allocator.print("/etc/apt/keyrings/{s}.asc", .{self.name});
                 defer allocator.free(asc_path);
 
                 const gpg_exists = blk: {
@@ -149,7 +149,7 @@ pub const Resource = struct {
                     actual_key_path = try allocator.dupe(u8, asc_path);
                 } else {
                     // Download to temp file first
-                    const temp_path = try std.fmt.allocPrint(allocator, "/etc/apt/keyrings/{s}.tmp", .{self.name});
+                    const temp_path = try allocator.print("/etc/apt/keyrings/{s}.tmp", .{self.name});
                     defer allocator.free(temp_path);
 
                     logger.info("Downloading GPG key from {s}", .{key_url});
@@ -182,7 +182,7 @@ pub const Resource = struct {
         }
 
         // Step 2: Generate sources.list entry
-        const sources_list_path = try std.fmt.allocPrint(allocator, "/etc/apt/sources.list.d/{s}.list", .{self.name});
+        const sources_list_path = try allocator.print("/etc/apt/sources.list.d/{s}.list", .{self.name});
         defer allocator.free(sources_list_path);
 
         // Build the repository line
@@ -311,7 +311,7 @@ pub const Resource = struct {
         var updated = false;
 
         // Remove sources.list.d file
-        const sources_list_path = try std.fmt.allocPrint(allocator, "/etc/apt/sources.list.d/{s}.list", .{self.name});
+        const sources_list_path = try allocator.print("/etc/apt/sources.list.d/{s}.list", .{self.name});
         defer allocator.free(sources_list_path);
 
         std.Io.Dir.deleteFileAbsolute(io, sources_list_path) catch |err| switch (err) {

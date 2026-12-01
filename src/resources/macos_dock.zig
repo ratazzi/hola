@@ -67,7 +67,7 @@ pub const Resource = struct {
 
         // Get Dock plist path - use actual Dock plist
         const home_dir = global_io.getEnv("HOME") orelse return error.HomeNotFound;
-        const dock_plist_path = try std.fmt.allocPrint(allocator, "{s}/Library/Preferences/com.apple.dock.plist", .{home_dir});
+        const dock_plist_path = try allocator.print("{s}/Library/Preferences/com.apple.dock.plist", .{home_dir});
         defer allocator.free(dock_plist_path);
 
         // Load existing Dock plist or create new one
@@ -628,7 +628,7 @@ pub const Resource = struct {
         try tile_data_dict.set("book", bookmark_value);
 
         // Set _CFURLString - must end with trailing slash for .app bundles
-        const url_str = try std.fmt.allocPrint(allocator, "file://{s}/", .{decoded_path});
+        const url_str = try allocator.print("file://{s}/", .{decoded_path});
         const url_value = plist.Value{ .string = url_str };
         defer url_value.deinit(allocator); // Free after set() converts it to CF
         try file_data_dict.set("_CFURLString", url_value);

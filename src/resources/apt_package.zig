@@ -216,9 +216,9 @@ pub const Resource = struct {
         const base_opts = "-y -qq -o Dpkg::Use-Pty=0 -o Dpkg::Progress-Fancy=0";
 
         if (self.options) |opts| {
-            return try std.fmt.allocPrint(allocator, "apt-get install {s} {s} {s}", .{ base_opts, opts, pkg_list });
+            return try allocator.print("apt-get install {s} {s} {s}", .{ base_opts, opts, pkg_list });
         } else {
-            return try std.fmt.allocPrint(allocator, "apt-get install {s} {s}", .{ base_opts, pkg_list });
+            return try allocator.print("apt-get install {s} {s}", .{ base_opts, pkg_list });
         }
     }
 
@@ -229,9 +229,9 @@ pub const Resource = struct {
         const base_opts = "-y -qq -o Dpkg::Use-Pty=0";
 
         if (self.options) |opts| {
-            return try std.fmt.allocPrint(allocator, "apt-get remove {s} {s} {s}", .{ base_opts, opts, pkg_list });
+            return try allocator.print("apt-get remove {s} {s} {s}", .{ base_opts, opts, pkg_list });
         } else {
-            return try std.fmt.allocPrint(allocator, "apt-get remove {s} {s}", .{ base_opts, pkg_list });
+            return try allocator.print("apt-get remove {s} {s}", .{ base_opts, pkg_list });
         }
     }
 
@@ -242,9 +242,9 @@ pub const Resource = struct {
         const base_opts = "-y -qq -o Dpkg::Use-Pty=0 -o Dpkg::Progress-Fancy=0 --only-upgrade";
 
         if (self.options) |opts| {
-            return try std.fmt.allocPrint(allocator, "apt-get install {s} {s} {s}", .{ base_opts, opts, pkg_list });
+            return try allocator.print("apt-get install {s} {s} {s}", .{ base_opts, opts, pkg_list });
         } else {
-            return try std.fmt.allocPrint(allocator, "apt-get install {s} {s}", .{ base_opts, pkg_list });
+            return try allocator.print("apt-get install {s} {s}", .{ base_opts, pkg_list });
         }
     }
 };
@@ -252,7 +252,7 @@ pub const Resource = struct {
 /// Check if an APT package is installed
 fn isInstalled(allocator: std.mem.Allocator, name: []const u8) !bool {
     // Check if package is installed via: dpkg-query -W -f='${Status}' <package>
-    const cmd = try std.fmt.allocPrint(allocator, "dpkg-query -W -f='${{Status}}' {s} 2>/dev/null | grep -q 'install ok installed'", .{name});
+    const cmd = try allocator.print("dpkg-query -W -f='${{Status}}' {s} 2>/dev/null | grep -q 'install ok installed'", .{name});
     defer allocator.free(cmd);
 
     const result = try std.process.run(allocator, global_io.io(), .{

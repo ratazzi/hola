@@ -77,7 +77,7 @@ pub fn runScript(allocator: std.mem.Allocator, script_path_or_url: []const u8, o
         var rand_buf: [8]u8 = undefined;
         io.random(&rand_buf);
         const rand_hex = std.fmt.bytesToHex(rand_buf, .lower);
-        const temp_file = try std.fmt.allocPrint(allocator, "{s}/provision-{d}-{s}.rb", .{ temp_dir, std.Io.Timestamp.now(io, .real).toSeconds(), &rand_hex });
+        const temp_file = try allocator.print("{s}/provision-{d}-{s}.rb", .{ temp_dir, std.Io.Timestamp.now(io, .real).toSeconds(), &rand_hex });
         temp_file_path = temp_file;
 
         const cfg = http.Config{
@@ -262,7 +262,7 @@ fn runRemoteWorker(allocator: std.mem.Allocator) !void {
 }
 
 fn writeCompletion(allocator: std.mem.Allocator, file: std.Io.File, completion: remote_protocol.Completion) !void {
-    const json = try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(completion, .{})});
+    const json = try allocator.print("{f}", .{std.json.fmt(completion, .{})});
     defer allocator.free(json);
     try file.writeStreamingAll(global_io.io(), json);
 }

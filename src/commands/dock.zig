@@ -126,7 +126,7 @@ pub fn run(allocator: std.mem.Allocator, iter: *std.process.Args.Iterator) !void
     };
     defer allocator.free(home_dir);
 
-    const dock_plist_path = try std.fmt.allocPrint(allocator, "{s}/Library/Preferences/com.apple.dock.plist", .{home_dir});
+    const dock_plist_path = try allocator.print("{s}/Library/Preferences/com.apple.dock.plist", .{home_dir});
     defer allocator.free(dock_plist_path);
 
     var dict = plist.Dictionary.loadFromFile(allocator, dock_plist_path) catch |err| {

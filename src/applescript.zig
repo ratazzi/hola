@@ -227,8 +227,7 @@ pub fn executeInteger(allocator: std.mem.Allocator, script_source: []const u8) E
 
 /// Open App Store app page (for installation)
 pub fn openAppStoreApp(allocator: std.mem.Allocator, app_id: u64) Error!void {
-    const script = try std.fmt.allocPrint(
-        allocator,
+    const script = try allocator.print(
         \\tell application "App Store"
         \\    activate
         \\    open location "macappstore://apps.apple.com/app/id{d}"
@@ -243,8 +242,7 @@ pub fn openAppStoreApp(allocator: std.mem.Allocator, app_id: u64) Error!void {
 
 /// Check if an application is running
 pub fn isAppRunning(allocator: std.mem.Allocator, app_name: []const u8) Error!bool {
-    const script = try std.fmt.allocPrint(
-        allocator,
+    const script = try allocator.print(
         \\tell application "System Events"
         \\    return (name of processes) contains "{s}"
         \\end tell

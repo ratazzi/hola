@@ -235,7 +235,7 @@ test "glob expansion walks recursively and returns sorted matches" {
     try tmp.dir.writeFile(io, .{ .sub_path = "nested/child.txt", .data = "" });
     const root = try tmp.dir.realPathFileAlloc(io, ".", allocator);
     defer allocator.free(root);
-    const pattern = try std.fmt.allocPrint(allocator, "{s}/**/*.rb", .{root});
+    const pattern = try allocator.print("{s}/**/*.rb", .{root});
     defer allocator.free(pattern);
 
     var matches = try expand(allocator, io, pattern);

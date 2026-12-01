@@ -136,7 +136,7 @@ pub fn downloadFileWithClient(
     // Add range header for resume
     if (opts.resume_from) |offset| {
         const key = try allocator.dupe(u8, "Range");
-        const value = try std.fmt.allocPrint(allocator, "bytes={d}-", .{offset});
+        const value = try allocator.print("bytes={d}-", .{offset});
         try req.headers.?.put(key, value);
     }
 
@@ -149,7 +149,7 @@ pub fn downloadFileWithClient(
     const use_temp_file = opts.resume_from == null;
 
     const actual_dest_path = if (use_temp_file)
-        try std.fmt.allocPrint(allocator, "{s}.tmp.{d}", .{ dest_path, std.Io.Timestamp.now(io, .real).toSeconds() })
+        try allocator.print("{s}.tmp.{d}", .{ dest_path, std.Io.Timestamp.now(io, .real).toSeconds() })
     else
         dest_path;
     defer if (use_temp_file) allocator.free(actual_dest_path);
@@ -313,7 +313,7 @@ pub fn downloadTask(
         const err_msg_owned = if (getLastDownloadError()) |detail|
             allocator.dupe(u8, detail) catch null
         else
-            std.fmt.allocPrint(allocator, "Download failed: {s}", .{@errorName(err)}) catch null;
+            allocator.print("Download failed: {s}", .{@errorName(err)}) catch null;
         defer if (err_msg_owned) |msg| allocator.free(msg);
         const err_msg = err_msg_owned orelse "Download failed";
         task.setError(allocator, err_msg) catch {};

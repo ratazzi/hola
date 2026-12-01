@@ -95,7 +95,7 @@ fn resolveNameserver(allocator: std.mem.Allocator, nameserver: []const u8) ![]co
     for (addrs[0..count]) |addr| {
         if (addr == .ip4) {
             const b = addr.ip4.bytes;
-            return try std.fmt.allocPrint(allocator, "{d}.{d}.{d}.{d}", .{ b[0], b[1], b[2], b[3] });
+            return try allocator.print("{d}.{d}.{d}.{d}", .{ b[0], b[1], b[2], b[3] });
         }
     }
 
@@ -245,7 +245,7 @@ fn parseDNSResponse(allocator: std.mem.Allocator, response: []const u8, qtype: Q
         if (rtype == @backingInt(QueryType.A) and qtype == .A) {
             // IPv4 address
             if (rdlen == 4) {
-                const addr = try std.fmt.allocPrint(allocator, "{d}.{d}.{d}.{d}", .{
+                const addr = try allocator.print("{d}.{d}.{d}.{d}", .{
                     response[pos],
                     response[pos + 1],
                     response[pos + 2],
@@ -260,7 +260,7 @@ fn parseDNSResponse(allocator: std.mem.Allocator, response: []const u8, qtype: Q
                 for (0..8) |j| {
                     parts[j] = (@as(u16, response[pos + j * 2]) << 8) | response[pos + j * 2 + 1];
                 }
-                const addr = try std.fmt.allocPrint(allocator, "{x}:{x}:{x}:{x}:{x}:{x}:{x}:{x}", .{
+                const addr = try allocator.print("{x}:{x}:{x}:{x}:{x}:{x}:{x}:{x}", .{
                     parts[0], parts[1], parts[2], parts[3],
                     parts[4], parts[5], parts[6], parts[7],
                 });

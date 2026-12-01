@@ -154,7 +154,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !void {
     const workspace = std.mem.trim(u8, workspace_output, "\r\n");
     if (!validWorkspace(workspace)) return error.InvalidRemoteWorkspace;
     const quoted_workspace = try ssh.shellQuote(aa, workspace);
-    const cleanup = try std.fmt.allocPrint(aa, "{s}rm -rf -- {s}", .{ if (opts.sudo) "sudo -n -- " else "", quoted_workspace });
+    const cleanup = try aa.print("{s}rm -rf -- {s}", .{ if (opts.sudo) "sudo -n -- " else "", quoted_workspace });
     var cleanup_workspace = true;
     defer {
         if (cleanup_workspace) {
@@ -167,20 +167,20 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !void {
     }
 
     const cached_binary = try installBinary(aa, &client, binary, &digest, workspace);
-    const remote_bundle = try std.fmt.allocPrint(aa, "{s}/bundle", .{workspace});
+    const remote_bundle = try aa.print("{s}/bundle", .{workspace});
     try client.mkdir(remote_bundle);
     if (bundle) |root| {
         try uploadBundle(aa, &client, root, remote_bundle);
     } else {
-        try client.upload(script, try std.fmt.allocPrint(aa, "{s}/{s}", .{ remote_bundle, entry }), 0o600);
+        try client.upload(script, try aa.print("{s}/{s}", .{ remote_bundle, entry }), 0o600);
     }
-    const result_path = try std.fmt.allocPrint(aa, "{s}/result.json", .{workspace});
+    const result_path = try aa.print("{s}/result.json", .{workspace});
     const quoted_result = try ssh.shellQuote(aa, result_path);
     // Pre-create as the SSH user so it remains readable after a sudo worker writes it.
-    const create_result = try checkedExec(&client, try std.fmt.allocPrint(aa, "umask 077; : > {s}", .{quoted_result}));
+    const create_result = try checkedExec(&client, try aa.print("umask 077; : > {s}", .{quoted_result}));
     allocator.free(create_result);
-    const request = try std.fmt.allocPrint(aa, "{f}", .{std.json.fmt(protocol.Request{
-        .script_path = try std.fmt.allocPrint(aa, "./{s}", .{entry}),
+    const request = try aa.print("{f}", .{std.json.fmt(protocol.Request{
+        .script_path = try aa.print("./{s}", .{entry}),
         .result_path = result_path,
         .phase = opts.phase,
         .output_mode = opts.output_mode,
@@ -188,7 +188,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !void {
         .secrets_json = opts.secrets_json,
     }, .{})});
     if (request.len > protocol.MAX_REQUEST_BYTES) return error.RemoteRequestTooLarge;
-    const command = try std.fmt.allocPrint(aa, "cd {s} && exec {s}{s} provision --request-stdin", .{
+    const command = try aa.print("cd {s} && exec {s}{s} provision --request-stdin", .{
         try ssh.shellQuote(aa, remote_bundle),
         if (opts.sudo) "sudo -n -- " else "",
         try ssh.shellQuote(aa, cached_binary),
@@ -201,7 +201,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !void {
         return error.RemoteOutcomeUnknown;
     };
     defer execution.deinit(allocator);
-    const result_json = checkedExec(&client, try std.fmt.allocPrint(aa, "cat -- {s}", .{quoted_result})) catch {
+    const result_json = checkedExec(&client, try aa.print("cat -- {s}", .{quoted_result})) catch {
         cleanup_workspace = false;
         return error.RemoteOutcomeUnknown;
     };
@@ -253,7 +253,7 @@ fn binaryDigest(path: []const u8, platform: Platform) ![64]u8 {
 }
 
 fn releaseUrl(allocator: std.mem.Allocator, platform: Platform, tag: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "{s}/{s}/hola-{s}-{s}", .{ RELEASE_BASE_URL, tag, @tagName(platform.os), @tagName(platform.arch) });
+    return allocator.print("{s}/{s}/hola-{s}-{s}", .{ RELEASE_BASE_URL, tag, @tagName(platform.os), @tagName(platform.arch) });
 }
 
 /// Fetch a Hola build for the remote platform into the local cache: the controller's
@@ -263,7 +263,7 @@ fn downloadRelease(allocator: std.mem.Allocator, platform: Platform) ![]const u8
     const cache_dir = try std.fs.path.join(allocator, &.{ cache_home, "remote" });
     try std.Io.Dir.cwd().createDirPath(global_io.io(), cache_dir);
     if (!build_options.is_nightly) {
-        const tag = try std.fmt.allocPrint(allocator, "v{s}", .{build_options.version});
+        const tag = try allocator.print("v{s}", .{build_options.version});
         if (try fetchAsset(allocator, platform, cache_dir, tag, false)) |path| return path;
         std.debug.print("[ssh] No release asset for {s}; falling back to the nightly build.\n", .{tag});
     }
@@ -276,15 +276,15 @@ fn downloadRelease(allocator: std.mem.Allocator, platform: Platform) ![]const u8
 fn fetchAsset(allocator: std.mem.Allocator, platform: Platform, cache_dir: []const u8, tag: []const u8, revalidate: bool) !?[]const u8 {
     const io = global_io.io();
     const cwd = std.Io.Dir.cwd();
-    const cached = try std.fmt.allocPrint(allocator, "{s}/hola-{s}-{s}-{s}", .{ cache_dir, @tagName(platform.os), @tagName(platform.arch), tag });
-    const etag_path = try std.fmt.allocPrint(allocator, "{s}.etag", .{cached});
+    const cached = try allocator.print("{s}/hola-{s}-{s}-{s}", .{ cache_dir, @tagName(platform.os), @tagName(platform.arch), tag });
+    const etag_path = try allocator.print("{s}.etag", .{cached});
     const exists = if (cwd.access(io, cached, .{})) |_| true else |_| false;
     if (exists and !revalidate) return cached;
     const previous_etag: ?[]const u8 = if (exists) cwd.readFileAlloc(io, etag_path, allocator, .unlimited) catch null else null;
 
     const url = try releaseUrl(allocator, platform, tag);
     std.debug.print("[ssh] {s} {s}\n", .{ if (previous_etag != null) "Checking" else "Downloading", url });
-    const partial = try std.fmt.allocPrint(allocator, "{s}.part", .{cached});
+    const partial = try allocator.print("{s}.part", .{cached});
     var result = http.downloadFile(allocator, url, partial, .{ .if_none_match = previous_etag }) catch |err| {
         const detail = http.download.downloader.getLastDownloadError();
         if (detail != null and std.mem.endsWith(u8, detail.?, "HTTP status 404")) return null;
@@ -314,23 +314,23 @@ fn installBinary(allocator: std.mem.Allocator, client: *ssh.Client, binary: []co
     const cache_output = try checkedExec(client, "umask 077; mkdir -p \"$HOME/.cache/hola/remote\" && printf '%s' \"$HOME/.cache/hola/remote\"");
     defer client.allocator.free(cache_output);
     if (!std.fs.path.isAbsolute(cache_output)) return error.InvalidRemoteCache;
-    const cached = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ cache_output, digest });
+    const cached = try allocator.print("{s}/{s}", .{ cache_output, digest });
     const quoted = try ssh.shellQuote(allocator, cached);
-    const probe = try client.exec(try std.fmt.allocPrint(allocator, "test -x {s}", .{quoted}), "", false);
+    const probe = try client.exec(try allocator.print("test -x {s}", .{quoted}), "", false);
     defer probe.deinit(client.allocator);
     if (probe.exit_code == 0) return cached;
     std.debug.print("[ssh] Uploading Hola binary\n", .{});
-    const staged = try std.fmt.allocPrint(allocator, "{s}/hola", .{workspace});
+    const staged = try allocator.print("{s}/hola", .{workspace});
     try client.upload(binary, staged, 0o700);
     // The cache is keyed by the local digest, so a short upload must never be promoted.
     const local_size = (try std.Io.Dir.cwd().statFile(global_io.io(), binary, .{})).size;
-    const size_output = try checkedExec(client, try std.fmt.allocPrint(allocator, "wc -c < {s}", .{try ssh.shellQuote(allocator, staged)}));
+    const size_output = try checkedExec(client, try allocator.print("wc -c < {s}", .{try ssh.shellQuote(allocator, staged)}));
     defer client.allocator.free(size_output);
     const remote_size = std.fmt.parseInt(u64, std.mem.trim(u8, size_output, " \r\n"), 10) catch return error.RemoteUploadIncomplete;
     if (remote_size != local_size) return error.RemoteUploadIncomplete;
     // Copy to a unique sibling before rename, since /tmp and HOME can be separate filesystems.
-    const temporary = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ cached, std.fs.path.basename(workspace) });
-    const promote = try checkedExec(client, try std.fmt.allocPrint(allocator, "umask 077; cp {s} {s} && chmod 700 {s} && mv -f {s} {s}", .{
+    const temporary = try allocator.print("{s}.{s}", .{ cached, std.fs.path.basename(workspace) });
+    const promote = try checkedExec(client, try allocator.print("umask 077; cp {s} {s} && chmod 700 {s} && mv -f {s} {s}", .{
         try ssh.shellQuote(allocator, staged),
         try ssh.shellQuote(allocator, temporary),
         try ssh.shellQuote(allocator, temporary),
@@ -373,7 +373,7 @@ fn uploadBundle(allocator: std.mem.Allocator, client: *ssh.Client, local: []cons
     var walker = try dir.walk(allocator);
     defer walker.deinit();
     while (try walker.next(io)) |entry| {
-        const destination = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ remote, entry.path });
+        const destination = try allocator.print("{s}/{s}", .{ remote, entry.path });
         switch (entry.kind) {
             .directory => try client.mkdir(destination),
             .file => {

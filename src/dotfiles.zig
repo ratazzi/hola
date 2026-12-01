@@ -80,7 +80,7 @@ fn buildDisplayPrefix(allocator: std.mem.Allocator, target_dir: []const u8, use_
         const duped = try allocator.dupe(u8, target_dir);
         return .{ .text = duped, .owned = true };
     }
-    const text = try std.fmt.allocPrint(allocator, "{s}/", .{target_dir});
+    const text = try allocator.print("{s}/", .{target_dir});
     return .{ .text = text, .owned = true };
 }
 
@@ -298,7 +298,7 @@ const Planner = struct {
             const source_abs = try std.fs.path.join(self.allocator, &.{ self.root, entry.rel_path });
             defer self.allocator.free(source_abs);
 
-            const path_str = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ self.display_prefix, entry.rel_path });
+            const path_str = try self.allocator.print("{s}{s}", .{ self.display_prefix, entry.rel_path });
             try cells_buf.append(self.allocator, path_str);
 
             const status_info = try self.getStatusInfo(entry, source_abs, path_str);
@@ -340,7 +340,7 @@ const Planner = struct {
         return switch (entry.status) {
             .create_link => blk: {
                 // Format source_abs to avoid encoding issues
-                const formatted_target = try std.fmt.allocPrint(self.allocator, "{s}", .{source_abs});
+                const formatted_target = try self.allocator.print("{s}", .{source_abs});
                 break :blk StatusInfo{
                     .status_cell = CellStyle.label("[+]", Ansi.green),
                     .path_style = CellStyle.colored(path_str, Ansi.green),
@@ -349,7 +349,7 @@ const Planner = struct {
                 };
             },
             .already_linked => blk: {
-                const reason = try std.fmt.allocPrint(self.allocator, "{s} (already linked)", .{source_abs});
+                const reason = try self.allocator.print("{s} (already linked)", .{source_abs});
                 break :blk StatusInfo{
                     .status_cell = CellStyle.label("[✓]", Ansi.green),
                     .path_style = CellStyle.dimmed(path_str),
@@ -359,7 +359,7 @@ const Planner = struct {
             },
             .different_link => blk: {
                 const target = entry.existing_target orelse "unknown";
-                const reason = try std.fmt.allocPrint(self.allocator, "{s} (points to {s})", .{ source_abs, target });
+                const reason = try self.allocator.print("{s} (points to {s})", .{ source_abs, target });
                 break :blk StatusInfo{
                     .status_cell = CellStyle.label("[→]", Ansi.yellow),
                     .path_style = CellStyle.dimmed(path_str),
@@ -368,7 +368,7 @@ const Planner = struct {
                 };
             },
             .existing_file => blk: {
-                const reason = try std.fmt.allocPrint(self.allocator, "{s} (file exists)", .{source_abs});
+                const reason = try self.allocator.print("{s} (file exists)", .{source_abs});
                 break :blk StatusInfo{
                     .status_cell = CellStyle.label("[!]", Ansi.red),
                     .path_style = CellStyle.dimmed(path_str),
@@ -377,7 +377,7 @@ const Planner = struct {
                 };
             },
             .existing_directory => blk: {
-                const reason = try std.fmt.allocPrint(self.allocator, "{s} (directory exists)", .{source_abs});
+                const reason = try self.allocator.print("{s} (directory exists)", .{source_abs});
                 break :blk StatusInfo{
                     .status_cell = CellStyle.label("[!]", Ansi.red),
                     .path_style = CellStyle.dimmed(path_str),
@@ -419,7 +419,7 @@ const Planner = struct {
             const source_abs = try std.fs.path.join(self.allocator, &.{ self.root, entry.rel_path });
             defer self.allocator.free(source_abs);
 
-            const path_str = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ self.display_prefix, entry.rel_path });
+            const path_str = try self.allocator.print("{s}{s}", .{ self.display_prefix, entry.rel_path });
             try cells_buf.append(self.allocator, path_str);
 
             switch (entry.status) {
@@ -427,7 +427,7 @@ const Planner = struct {
                     const outcome = try self.applyLink(entry);
                     const status_info = if (outcome == .success) blk: {
                         // After successful link creation, keep [+] icon and green color
-                        const reason = try std.fmt.allocPrint(self.allocator, "{s} (already linked)", .{source_abs});
+                        const reason = try self.allocator.print("{s} (already linked)", .{source_abs});
                         break :blk StatusInfo{
                             .status_cell = CellStyle.label("[+]", Ansi.green),
                             .path_style = CellStyle.colored(path_str, Ansi.green),

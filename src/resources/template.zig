@@ -193,7 +193,7 @@ pub const Resource = struct {
         const io = global_io.io();
         // Try to find template file in templates/ directory
         const templates_dir = "templates";
-        const template_path = try std.fmt.allocPrint(std.heap.c_allocator, "{s}/{s}", .{ templates_dir, source });
+        const template_path = try std.heap.c_allocator.print("{s}/{s}", .{ templates_dir, source });
         defer std.heap.c_allocator.free(template_path);
 
         // Try to read from templates directory first

@@ -199,7 +199,7 @@ pub const Resource = struct {
         defer dir.close(io);
         var iterator = dir.iterate();
         while (try iterator.next(io)) |entry| {
-            const child_path = try std.fmt.allocPrint(std.heap.page_allocator, "{s}/{s}", .{ path, entry.name });
+            const child_path = try std.heap.page_allocator.print("{s}/{s}", .{ path, entry.name });
             defer std.heap.page_allocator.free(child_path);
             switch (entry.kind) {
                 .directory => try deleteDirRecursiveAbsolute(child_path),

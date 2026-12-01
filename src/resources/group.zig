@@ -107,7 +107,7 @@ pub const Resource = struct {
         if (std.mem.eql(u8, cmd, "groupadd")) {
             if (self.gid) |gid| {
                 try argv.append(allocator, "-g");
-                try argv.append(allocator, try std.fmt.allocPrint(allocator, "{d}", .{gid}));
+                try argv.append(allocator, try allocator.print("{d}", .{gid}));
             }
             if (self.system) {
                 try argv.append(allocator, "-r");
@@ -118,7 +118,7 @@ pub const Resource = struct {
         } else if (std.mem.eql(u8, cmd, "groupmod")) {
             if (self.gid) |gid| {
                 try argv.append(allocator, "-g");
-                try argv.append(allocator, try std.fmt.allocPrint(allocator, "{d}", .{gid}));
+                try argv.append(allocator, try allocator.print("{d}", .{gid}));
             }
             if (self.non_unique) {
                 try argv.append(allocator, "-o");
