@@ -2,9 +2,7 @@
 /// Provides a high-level Zig wrapper around PCRE2's POSIX API
 const std = @import("std");
 
-const c = @cImport({
-    @cInclude("pcre2posix.h");
-});
+const c = @import("c_pcre2");
 
 pub const RegexError = error{
     CompileError,
@@ -20,7 +18,7 @@ pub const Regex = struct {
     /// Compile a regular expression pattern
     pub fn compile(allocator: std.mem.Allocator, pattern: []const u8, flags: Flags) !Regex {
         // Create null-terminated pattern
-        const pattern_z = try allocator.dupeZ(u8, pattern);
+        const pattern_z = try allocator.dupeSentinel(u8, pattern, 0);
         defer allocator.free(pattern_z);
 
         var regex: c.regex_t = undefined;
@@ -41,7 +39,7 @@ pub const Regex = struct {
 
     /// Check if text matches the pattern
     pub fn isMatch(self: *const Regex, text: []const u8) bool {
-        const text_z = self.allocator.dupeZ(u8, text) catch return false;
+        const text_z = self.allocator.dupeSentinel(u8, text, 0) catch return false;
         defer self.allocator.free(text_z);
 
         const result = c.pcre2_regexec(&self.regex, text_z.ptr, 0, null, 0);
@@ -50,7 +48,7 @@ pub const Regex = struct {
 
     /// Find the first match in text, returns start and end offsets
     pub fn find(self: *const Regex, text: []const u8) ?Match {
-        const text_z = self.allocator.dupeZ(u8, text) catch return null;
+        const text_z = self.allocator.dupeSentinel(u8, text, 0) catch return null;
         defer self.allocator.free(text_z);
 
         var matches: [1]c.regmatch_t = undefined;
@@ -68,7 +66,7 @@ pub const Regex = struct {
         var results = std.ArrayList(Match).initCapacity(allocator, 8) catch std.ArrayList(Match).empty;
         errdefer results.deinit(allocator);
 
-        const text_z = try allocator.dupeZ(u8, text);
+        const text_z = try allocator.dupeSentinel(u8, text, 0);
         defer allocator.free(text_z);
 
         var offset: usize = 0;

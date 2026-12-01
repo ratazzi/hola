@@ -417,7 +417,7 @@ test "release URL follows the published asset naming" {
 test "remote platform must match binary format and architecture" {
     const linux = try Platform.parse("Linux\nx86_64\n");
     const mac = try Platform.parse("Darwin\narm64\n");
-    var header = [_]u8{0} ** 64;
+    var header: [64]u8 = @splat(0);
     @memcpy(header[0..6], "\x7fELF\x02\x01");
     std.mem.writeInt(u16, header[18..20], 62, .little);
     try std.testing.expect(linux.matchesBinary(&header));

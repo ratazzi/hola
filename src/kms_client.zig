@@ -219,7 +219,7 @@ pub const KMSClient = struct {
         const should_free_endpoint = self.config.endpoint == null;
         defer if (should_free_endpoint) self.allocator.free(endpoint);
 
-        const url_z = try self.allocator.dupeZ(u8, endpoint);
+        const url_z = try self.allocator.dupeSentinel(u8, endpoint, 0);
         defer self.allocator.free(url_z);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_URL, url_z.ptr);
 
@@ -246,7 +246,7 @@ pub const KMSClient = struct {
 
         const target_header_str = try std.fmt.allocPrint(self.allocator, "X-Amz-Target: {s}", .{target});
         defer self.allocator.free(target_header_str);
-        const target_header = try self.allocator.dupeZ(u8, target_header_str);
+        const target_header = try self.allocator.dupeSentinel(u8, target_header_str, 0);
         defer self.allocator.free(target_header);
         headers = curl.curl_slist_append(headers, target_header.ptr);
 
@@ -255,7 +255,7 @@ pub const KMSClient = struct {
         if (self.config.session_token) |token| {
             const token_header_str = try std.fmt.allocPrint(self.allocator, "X-Amz-Security-Token: {s}", .{token});
             defer self.allocator.free(token_header_str);
-            session_token_header = try self.allocator.dupeZ(u8, token_header_str);
+            session_token_header = try self.allocator.dupeSentinel(u8, token_header_str, 0);
             headers = curl.curl_slist_append(headers, session_token_header.?.ptr);
         }
         defer if (session_token_header) |h| self.allocator.free(h);

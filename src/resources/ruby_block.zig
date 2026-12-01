@@ -81,20 +81,18 @@ pub const Resource = struct {
             const mrb = self.common.mrb_state orelse return error.NoMrubyState;
 
             // Set environment variables if specified
-            const c = @cImport({
-                @cInclude("stdlib.h");
-            });
+            const c = @import("c_posix");
 
             const EnvEntry = struct { key: []const u8, value: ?[]const u8 };
             var saved_env = std.ArrayList(EnvEntry).empty;
             defer {
                 // Restore original environment and free allocated memory
                 for (saved_env.items) |item| {
-                    const key_z = std.heap.page_allocator.dupeZ(u8, item.key) catch continue;
+                    const key_z = std.heap.page_allocator.dupeSentinel(u8, item.key, 0) catch continue;
                     defer std.heap.page_allocator.free(key_z);
 
                     if (item.value) |val| {
-                        const val_z = std.heap.page_allocator.dupeZ(u8, val) catch continue;
+                        const val_z = std.heap.page_allocator.dupeSentinel(u8, val, 0) catch continue;
                         defer std.heap.page_allocator.free(val_z);
                         _ = c.setenv(key_z.ptr, val_z.ptr, 1);
 
@@ -124,7 +122,7 @@ pub const Resource = struct {
                             const value = pair[eq_pos + 1 ..];
 
                             // Save current value
-                            const key_z = std.heap.page_allocator.dupeZ(u8, key) catch continue;
+                            const key_z = std.heap.page_allocator.dupeSentinel(u8, key, 0) catch continue;
                             defer std.heap.page_allocator.free(key_z);
 
                             const old_value_ptr = c.getenv(key_z.ptr);
@@ -152,7 +150,7 @@ pub const Resource = struct {
                             };
 
                             // Set new value
-                            const val_z = std.heap.page_allocator.dupeZ(u8, value) catch continue;
+                            const val_z = std.heap.page_allocator.dupeSentinel(u8, value, 0) catch continue;
                             defer std.heap.page_allocator.free(val_z);
                             _ = c.setenv(key_z.ptr, val_z.ptr, 1);
                         }

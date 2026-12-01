@@ -522,10 +522,7 @@ pub const Resource = struct {
         var uid: ?std.posix.uid_t = null;
         var gid: ?std.posix.gid_t = null;
         if (ctx.user != null or ctx.group != null) {
-            const c = @cImport({
-                @cInclude("pwd.h");
-                @cInclude("grp.h");
-            });
+            const c = @import("c_posix");
 
             // Get user info if user is specified
             if (ctx.user) |user| {

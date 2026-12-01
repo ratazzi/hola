@@ -123,8 +123,8 @@ pub const Request = struct {
             if (headers_info == .@"struct") {
                 req.headers = std.StringHashMap([]const u8).init(allocator);
                 req.headers_owned = true;
-                inline for (headers_info.@"struct".fields) |field| {
-                    try req.headers.?.put(try allocator.dupe(u8, field.name), try allocator.dupe(u8, @field(opts.headers, field.name)));
+                inline for (headers_info.@"struct".field_names) |name| {
+                    try req.headers.?.put(try allocator.dupe(u8, name), try allocator.dupe(u8, @field(opts.headers, name)));
                 }
             }
         }

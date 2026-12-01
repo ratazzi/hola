@@ -1,9 +1,7 @@
 const std = @import("std");
 const global_io = @import("global_io.zig");
 const mruby = @import("mruby.zig");
-const c = @cImport({
-    @cInclude("stdlib.h");
-});
+const c = @import("c_posix");
 
 // C helper functions for mruby true/false values
 extern fn zig_mrb_true_value() mruby.mrb_value;
@@ -59,9 +57,9 @@ pub fn zig_env_set(mrb: *mruby.mrb_state, _: mruby.mrb_value) callconv(.c) mruby
         "";
 
     // Need null-terminated strings for setenv
-    const key_z = allocator.dupeZ(u8, key_ptr[0..@intCast(key_len)]) catch return mruby.mrb_nil_value();
+    const key_z = allocator.dupeSentinel(u8, key_ptr[0..@intCast(key_len)], 0) catch return mruby.mrb_nil_value();
     defer allocator.free(key_z);
-    const val_z = allocator.dupeZ(u8, value) catch return mruby.mrb_nil_value();
+    const val_z = allocator.dupeSentinel(u8, value, 0) catch return mruby.mrb_nil_value();
     defer allocator.free(val_z);
 
     // Set environment variable using libc
@@ -90,7 +88,7 @@ pub fn zig_env_delete(mrb: *mruby.mrb_state, _: mruby.mrb_value) callconv(.c) mr
     }
 
     // Need null-terminated string for unsetenv
-    const key_z = allocator.dupeZ(u8, key_ptr[0..@intCast(key_len)]) catch return mruby.mrb_nil_value();
+    const key_z = allocator.dupeSentinel(u8, key_ptr[0..@intCast(key_len)], 0) catch return mruby.mrb_nil_value();
     defer allocator.free(key_z);
 
     // Unset environment variable using libc

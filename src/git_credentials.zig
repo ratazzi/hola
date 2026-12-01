@@ -58,11 +58,11 @@ pub const Credentials = struct {
             const file_index = index - 1;
             const path = if (self.identity_files.len > 0) blk: {
                 if (file_index >= self.identity_files.len) return null;
-                break :blk std.fmt.bufPrintZ(buf, "{s}", .{self.identity_files[file_index]}) catch continue;
+                break :blk std.fmt.bufPrintSentinel(buf, "{s}", .{self.identity_files[file_index]}, 0) catch continue;
             } else blk: {
                 if (file_index >= DEFAULT_KEY_NAMES.len) return null;
                 const home = self.home orelse return null;
-                break :blk std.fmt.bufPrintZ(buf, "{s}/.ssh/{s}", .{ home, DEFAULT_KEY_NAMES[file_index] }) catch continue;
+                break :blk std.fmt.bufPrintSentinel(buf, "{s}/.ssh/{s}", .{ home, DEFAULT_KEY_NAMES[file_index] }, 0) catch continue;
             };
             if (keyLoadable(global_io.io(), path)) return .{ .key = path };
         }

@@ -581,7 +581,7 @@ pub const Resource = struct {
 
         // CFStringCreateWithCString requires a null-terminated string
         // Add null terminator
-        const decoded_path_z = try allocator.dupeZ(u8, decoded_path);
+        const decoded_path_z = try allocator.dupeSentinel(u8, decoded_path, 0);
         defer allocator.free(decoded_path_z);
 
         // Create security-scoped bookmark using NSURL

@@ -659,7 +659,7 @@ pub const Session = struct {
 
         if (opts.params_json) |params_json| try injectParams(mrb_ptr, params_json);
         if (opts.secrets_json) |secrets_json| try injectSecrets(mrb_ptr, secrets_json);
-        if (builtin.mode == .Debug) {
+        if (builtin.mode == .debug) {
             try self.mrb.evalString(@embedFile("ruby_prelude/test_helper.rb"));
         }
     }
@@ -1718,7 +1718,7 @@ export fn zig_load_file(mrb: *mruby.mrb_state, self_value: mruby.mrb_value) call
         return statusPair(mrb, false, message);
     };
     defer runner.allocator.free(source);
-    const path_z = runner.allocator.dupeZ(u8, path) catch return statusPair(mrb, false, "out of memory loading Ruby file");
+    const path_z = runner.allocator.dupeSentinel(u8, path, 0) catch return statusPair(mrb, false, "out of memory loading Ruby file");
     defer runner.allocator.free(path_z);
 
     return switch (mruby.loadStringProtected(mrb, source, path_z)) {

@@ -1,5 +1,5 @@
 [tools]
-zig = "0.16.0"
+zig = "0.17.1"
 
 [tasks.build]
 description = "Build hola with release optimizations"

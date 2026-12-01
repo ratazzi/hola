@@ -25,7 +25,7 @@
     .fingerprint = 0x6fa0f988704801ae, // Changing this has security and trust implications.
     // Tracks the earliest Zig version that the package considers to be a
     // supported use case.
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.0",
     // This field is optional.
     // Each dependency must either provide a `url` and `hash`, or a `path`.
     // `zig build --fetch` can be used to fetch all dependencies of a package, recursively.
@@ -45,20 +45,24 @@
             .hash = "hola_deps-0.1.0-clHq_wTk5AM2_uMo-RFHPDRsVY2T7rmQAAdfV1KmkSK5",
         },
         .clap = .{
-            .url = "https://github.com/Hejsil/zig-clap/archive/1cee79fa8a1daebc2d558e5c9e214d274fd493e8.tar.gz",
-            .hash = "clap-0.12.0-oBajB7foAQDqlSwaSG5g0yq7xGbQARUsBk5T64gAOqP5",
+            .url = "https://github.com/Hejsil/zig-clap/archive/05faf3905e8548f5cc269a8836e154065e70128d.tar.gz",
+            .hash = "clap-0.12.0-oBajB4XpAQCF1WRKnD5KOKPsnwwT_NNdAJ7Ww3irYJac",
         },
         .vaxis = .{
-            .url = "git+https://github.com/rockorager/libvaxis#06c8b9db2d4b83c279e985603ffabfa828dcbd35",
-            .hash = "vaxis-0.6.0-BWNV_N0GCgC-VGPXJ3sS8N2NBiUqUfkCLti-Mv7hXLNM",
+            .url = "git+https://github.com/rockorager/libvaxis#f190993d23ead53e2fa6b761de178fab7e4e6086",
+            .hash = "vaxis-0.6.0-BWNV_BAlDgCZCq8PaCjl7yrAJO-eumdUpcwGw55JcZlH",
         },
         .toml = .{
-            .url = "https://github.com/sam701/zig-toml/archive/00c5715edc45e0019cc0543ee699ee40382e5247.tar.gz",
-            .hash = "toml-0.3.0-bV14BRmKAQAWR0FT0KUKFwVJTImaFhWjSe6HfSMtNZOH",
+            .url = "https://github.com/sam701/zig-toml/archive/4a13e49ce7d19ac2df8b87962d9f23c0f5dd5bdd.tar.gz",
+            .hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc",
         },
         .zeit = .{
-            .url = "git+https://github.com/rockorager/zeit#b1c1c2fcbc71fd7799a316bbcf0ff88d06d80ccc",
-            .hash = "zeit-0.9.0-5I6bk2m9AgBSMH8-L6rYJkwuQAyhXplnfxnvTSGzVHUR",
+            .url = "git+https://github.com/rockorager/zeit#da336369d4e05f9ea38d86c481f269bc2a435560",
+            .hash = "zeit-0.10.0-5I6bkxS-AgCYLeTbtGwmBxzrIC5w1x3dP75Ob3FlH-SC",
+        },
+        .translate_c = .{
+            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
+            .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
         },
     },
     .paths = .{

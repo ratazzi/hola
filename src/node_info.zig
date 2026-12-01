@@ -4,20 +4,7 @@ const mruby = @import("mruby.zig");
 const builtin = @import("builtin");
 const http_client = @import("http/client.zig");
 
-// Platform-specific C imports
-const c = if (builtin.os.tag == .macos) @cImport({
-    @cInclude("sys/socket.h");
-    @cInclude("netinet/in.h");
-    @cInclude("net/if.h");
-    @cInclude("ifaddrs.h");
-    @cInclude("net/route.h");
-    @cInclude("sys/sysctl.h");
-}) else @cImport({
-    @cInclude("sys/socket.h");
-    @cInclude("netinet/in.h");
-    @cInclude("net/if.h");
-    @cInclude("ifaddrs.h");
-});
+const c = @import("c_posix");
 
 /// Root Node structure matching Chef Ohai JSON
 pub const Node = struct {
@@ -1170,9 +1157,9 @@ fn toMrbValue(mrb: *mruby.mrb_state, value: anytype) mruby.mrb_value {
         },
         .@"struct" => |s| {
             const hash = mruby.mrb_hash_new(mrb);
-            inline for (s.fields) |field| {
-                const key = mruby.mrb_str_new(mrb, field.name.ptr, field.name.len);
-                mruby.mrb_hash_set(mrb, hash, key, toMrbValue(mrb, @field(value, field.name)));
+            inline for (s.field_names) |name| {
+                const key = mruby.mrb_str_new(mrb, name.ptr, name.len);
+                mruby.mrb_hash_set(mrb, hash, key, toMrbValue(mrb, @field(value, name)));
             }
             return hash;
         },

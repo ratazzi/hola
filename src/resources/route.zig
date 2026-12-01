@@ -74,16 +74,7 @@ fn parseNetmask(cidr_or_mask: []const u8) !u32 {
 }
 
 const macos_impl = if (builtin.os.tag == .macos) struct {
-    const c = @cImport({
-        @cInclude("sys/socket.h");
-        @cInclude("netinet/in.h");
-        @cInclude("net/if.h");
-        @cInclude("net/route.h");
-        @cInclude("sys/sysctl.h");
-        @cInclude("arpa/inet.h");
-        @cInclude("unistd.h");
-        @cInclude("sys/errno.h");
-    });
+    const c = @import("c_posix");
 
     // Helper to align up to next 4-byte boundary
     fn alignUp(val: usize) usize {
@@ -298,15 +289,7 @@ const macos_impl = if (builtin.os.tag == .macos) struct {
 };
 
 const linux_impl = if (builtin.os.tag == .linux) struct {
-    const c = @cImport({
-        @cInclude("sys/socket.h");
-        @cInclude("netinet/in.h");
-        @cInclude("net/if.h");
-        @cInclude("net/route.h");
-        @cInclude("sys/ioctl.h");
-        @cInclude("arpa/inet.h");
-        @cInclude("unistd.h");
-    });
+    const c = @import("c_posix");
 
     pub fn apply(self: Resource) !base.ApplyResult {
         const action_name = @tagName(self.action);

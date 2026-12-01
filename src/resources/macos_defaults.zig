@@ -243,8 +243,8 @@ pub const Resource = struct {
     fn applyDelete(self: Resource) !bool {
         var domain_buf: [256]u8 = undefined;
         var key_buf: [256]u8 = undefined;
-        const domain_z = try std.fmt.bufPrintZ(&domain_buf, "{s}", .{self.domain});
-        const key_z = try std.fmt.bufPrintZ(&key_buf, "{s}", .{self.key});
+        const domain_z = try std.fmt.bufPrintSentinel(&domain_buf, "{s}", .{self.domain}, 0);
+        const key_z = try std.fmt.bufPrintSentinel(&key_buf, "{s}", .{self.key}, 0);
         const host: c_int = @intFromBool(self.current_host);
 
         if (cfpreferences_key_exists(domain_z.ptr, key_z.ptr, host) == 0) {
@@ -409,8 +409,8 @@ pub const Resource = struct {
         // Create null-terminated strings for C
         var domain_buf: [256]u8 = undefined;
         var key_buf: [256]u8 = undefined;
-        const domain_z = try std.fmt.bufPrintZ(&domain_buf, "{s}", .{domain});
-        const key_z = try std.fmt.bufPrintZ(&key_buf, "{s}", .{key});
+        const domain_z = try std.fmt.bufPrintSentinel(&domain_buf, "{s}", .{domain}, 0);
+        const key_z = try std.fmt.bufPrintSentinel(&key_buf, "{s}", .{key}, 0);
         const host: c_int = @intFromBool(current_host);
 
         // Try to read based on expected type
@@ -449,8 +449,8 @@ pub const Resource = struct {
         // Create null-terminated strings for C
         var domain_buf: [256]u8 = undefined;
         var key_buf: [256]u8 = undefined;
-        const domain_z = try std.fmt.bufPrintZ(&domain_buf, "{s}", .{domain});
-        const key_z = try std.fmt.bufPrintZ(&key_buf, "{s}", .{key});
+        const domain_z = try std.fmt.bufPrintSentinel(&domain_buf, "{s}", .{domain}, 0);
+        const key_z = try std.fmt.bufPrintSentinel(&key_buf, "{s}", .{key}, 0);
         const host: c_int = @intFromBool(current_host);
 
         // Call appropriate C wrapper based on value type
@@ -460,7 +460,7 @@ pub const Resource = struct {
             .float => |f| cfpreferences_write_float(domain_z.ptr, key_z.ptr, f, host),
             .string => |s| blk: {
                 var value_buf: [1024]u8 = undefined;
-                const value_z = try std.fmt.bufPrintZ(&value_buf, "{s}", .{s});
+                const value_z = try std.fmt.bufPrintSentinel(&value_buf, "{s}", .{s}, 0);
                 break :blk cfpreferences_write_string(domain_z.ptr, key_z.ptr, value_z.ptr, host);
             },
             else => return error.UnsupportedValueType,

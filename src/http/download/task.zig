@@ -80,7 +80,7 @@ pub const Task = struct {
     pub fn setError(self: *Task, allocator: std.mem.Allocator, err_msg: []const u8) !void {
         // Allocate the new message first. On OOM still mark .failed so the task
         // never stays stuck in .downloading (callers may swallow the error).
-        const msg_z = allocator.dupeZ(u8, err_msg) catch |err| {
+        const msg_z = allocator.dupeSentinel(u8, err_msg, 0) catch |err| {
             self.status.store(.failed, .release);
             return err;
         };

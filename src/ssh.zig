@@ -1,15 +1,7 @@
 //! Single-host SSH transport. Host verification always precedes authentication.
 const std = @import("std");
 const global_io = @import("global_io.zig");
-const c = @cImport({
-    @cInclude("libssh2.h");
-    @cInclude("libssh2_sftp.h");
-    @cInclude("sys/socket.h");
-    @cInclude("netdb.h");
-    @cInclude("poll.h");
-    @cInclude("fcntl.h");
-    @cInclude("unistd.h");
-});
+const c = @import("c_libssh2");
 
 const TIMEOUT_MS = 30_000;
 const BUFFER_SIZE = 32 * 1024;
@@ -77,7 +69,7 @@ pub const Client = struct {
     fn verifyHost(self: *Client, opts: Options) !void {
         const hosts = c.libssh2_knownhost_init(self.session) orelse return error.OutOfMemory;
         defer c.libssh2_knownhost_free(hosts);
-        const path = try self.allocator.dupeZ(u8, opts.known_hosts);
+        const path = try self.allocator.dupeSentinel(u8, opts.known_hosts, 0);
         defer self.allocator.free(path);
         if (c.libssh2_knownhost_readfile(hosts, path, c.LIBSSH2_KNOWNHOST_FILE_OPENSSH) < 0) {
             std.debug.print("[ssh] Cannot read known_hosts file {s}\n", .{opts.known_hosts});
@@ -98,7 +90,7 @@ pub const Client = struct {
                 return error.UnsupportedHostKey;
             },
         };
-        const host = try self.allocator.dupeZ(u8, opts.host);
+        const host = try self.allocator.dupeSentinel(u8, opts.host, 0);
         defer self.allocator.free(host);
         const check = c.libssh2_knownhost_checkp(hosts, host, opts.port, key, key_len, c.LIBSSH2_KNOWNHOST_TYPE_PLAIN | c.LIBSSH2_KNOWNHOST_KEYENC_RAW | key_mask, null);
         switch (check) {
@@ -116,7 +108,7 @@ pub const Client = struct {
     }
 
     fn authenticate(self: *Client, opts: Options) !void {
-        const user = try self.allocator.dupeZ(u8, opts.user);
+        const user = try self.allocator.dupeSentinel(u8, opts.user, 0);
         defer self.allocator.free(user);
         // Each method records why it failed; the notes are shown only if none succeeds.
         var notes: std.ArrayList(u8) = .empty;
@@ -143,7 +135,7 @@ pub const Client = struct {
     }
 
     fn authenticateWithKey(self: *Client, user: [:0]const u8, identity: []const u8, opts: Options, notes: *std.ArrayList(u8)) !void {
-        const path = try self.allocator.dupeZ(u8, identity);
+        const path = try self.allocator.dupeSentinel(u8, identity, 0);
         defer self.allocator.free(path);
         if (c.libssh2_userauth_publickey_fromfile_ex(self.session, user, @intCast(user.len), null, path, null) != 0) {
             try notes.print(self.allocator, "[ssh] Key {s} was rejected for {s}@{s}: {s}; encrypted keys must be loaded into ssh-agent instead\n", .{ identity, opts.user, opts.host, self.lastErrorMessage() });
@@ -154,7 +146,7 @@ pub const Client = struct {
     fn authenticateWithAgent(self: *Client, user: [:0]const u8, opts: Options, notes: *std.ArrayList(u8)) !void {
         const agent = c.libssh2_agent_init(self.session) orelse return error.OutOfMemory;
         defer c.libssh2_agent_free(agent);
-        const socket_path: ?[:0]u8 = if (opts.identity_agent) |path| try self.allocator.dupeZ(u8, path) else null;
+        const socket_path: ?[:0]u8 = if (opts.identity_agent) |path| try self.allocator.dupeSentinel(u8, path, 0) else null;
         defer if (socket_path) |path| self.allocator.free(path);
         if (socket_path) |path| c.libssh2_agent_set_identity_path(agent, path);
         if (c.libssh2_agent_connect(agent) != 0) {
@@ -323,7 +315,7 @@ pub const Client = struct {
 };
 
 fn connectSocket(allocator: std.mem.Allocator, host: []const u8, port: u16) !c_int {
-    const name = try allocator.dupeZ(u8, host);
+    const name = try allocator.dupeSentinel(u8, host, 0);
     defer allocator.free(name);
     const service = try std.fmt.allocPrintSentinel(allocator, "{d}", .{port}, 0);
     defer allocator.free(service);
@@ -363,7 +355,7 @@ fn connectSocket(allocator: std.mem.Allocator, host: []const u8, port: u16) !c_i
             var socket_error: c_int = 0;
             var size: c.socklen_t = @sizeOf(c_int);
             if (c.getsockopt(socket, c.SOL_SOCKET, c.SO_ERROR, &socket_error, &size) != 0 or socket_error != 0) {
-                reason = @tagName(@as(std.posix.E, @enumFromInt(socket_error)));
+                reason = @tagName(@as(std.posix.E, @enumFromInt(@intCast(socket_error))));
                 continue;
             }
         }

@@ -4,9 +4,7 @@ const url_utils = @import("http/utils.zig");
 const global_io = @import("global_io.zig");
 const git_ssh = @import("git_ssh.zig");
 
-const c = @cImport({
-    @cInclude("git2.h");
-});
+const c = @import("c_libgit2");
 
 pub const Error = error{
     InitFailed,
@@ -318,7 +316,7 @@ pub fn diffStrings(allocator: std.mem.Allocator, old_content: []const u8, new_co
     }
 
     // Format patch as string
-    var buf: c.git_buf = .{ .ptr = null, .size = 0 };
+    var buf: c.git_buf = .{ .ptr = null, .reserved = 0, .size = 0 };
     defer c.git_buf_dispose(&buf);
 
     const patch_code = c.git_patch_to_buf(&buf, patch);

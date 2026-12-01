@@ -28,9 +28,7 @@ comptime {
     }
 }
 
-const c = @cImport({
-    @cInclude("objc/runtime.h");
-});
+const c = @import("c_objc");
 
 // C bridge functions - SEL is passed as pointer since it's opaque in Zig
 extern fn objc_msgSend_wrapper(obj: ?*anyopaque, sel: ?*anyopaque) ?*anyopaque;
