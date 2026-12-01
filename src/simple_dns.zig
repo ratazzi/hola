@@ -167,7 +167,7 @@ fn buildDNSQuery(buf: []u8, hostname: []const u8, qtype: QueryType) !usize {
     pos += 1;
 
     // Query type
-    const qtype_val: u16 = @intFromEnum(qtype);
+    const qtype_val: u16 = @backingInt(qtype);
     buf[pos] = @intCast(qtype_val >> 8);
     buf[pos + 1] = @intCast(qtype_val & 0xFF);
     pos += 2;
@@ -242,7 +242,7 @@ fn parseDNSResponse(allocator: std.mem.Allocator, response: []const u8, qtype: Q
         if (pos + rdlen > response.len) break;
 
         // Extract address based on type
-        if (rtype == @intFromEnum(QueryType.A) and qtype == .A) {
+        if (rtype == @backingInt(QueryType.A) and qtype == .A) {
             // IPv4 address
             if (rdlen == 4) {
                 const addr = try std.fmt.allocPrint(allocator, "{d}.{d}.{d}.{d}", .{
@@ -253,7 +253,7 @@ fn parseDNSResponse(allocator: std.mem.Allocator, response: []const u8, qtype: Q
                 });
                 try addresses.append(allocator, addr);
             }
-        } else if (rtype == @intFromEnum(QueryType.AAAA) and qtype == .AAAA) {
+        } else if (rtype == @backingInt(QueryType.AAAA) and qtype == .AAAA) {
             // IPv6 address
             if (rdlen == 16) {
                 var parts: [8]u16 = undefined;

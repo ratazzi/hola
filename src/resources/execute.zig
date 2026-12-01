@@ -678,12 +678,12 @@ pub const Resource = struct {
                 }
             },
             .signal => |sig| {
-                logger.err("[execute] command killed by signal {d}", .{@intFromEnum(sig)});
+                logger.err("[execute] command killed by signal {d}", .{@backingInt(sig)});
                 base.recordCommandFailureOutput(term, stdout, stderr);
                 return error.CommandKilled;
             },
             .stopped => |sig| {
-                logger.err("[execute] command stopped by signal {d}", .{@intFromEnum(sig)});
+                logger.err("[execute] command stopped by signal {d}", .{@backingInt(sig)});
                 base.recordCommandFailureOutput(term, stdout, stderr);
                 return error.CommandStopped;
             },

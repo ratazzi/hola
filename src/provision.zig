@@ -532,8 +532,8 @@ fn pollDisplayUpdate() !void {
             var index: usize = 0;
             while (index < batch.bytes.len) {
                 const stream: output_channel.Stream = switch (batch.bytes[index]) {
-                    @intFromEnum(output_channel.Stream.stdout) => .stdout,
-                    @intFromEnum(output_channel.Stream.stderr) => .stderr,
+                    @backingInt(output_channel.Stream.stdout) => .stdout,
+                    @backingInt(output_channel.Stream.stderr) => .stderr,
                     else => break,
                 };
                 const line_start = index + 1;

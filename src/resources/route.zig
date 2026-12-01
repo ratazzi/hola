@@ -263,7 +263,7 @@ const macos_impl = if (builtin.os.tag == .macos) struct {
             // Log detailed error information
             logger.err("Route delete failed for {s}: errno={d} ({s})", .{
                 self.target,
-                @intFromEnum(err),
+                @backingInt(err),
                 @tagName(err),
             });
 
@@ -358,7 +358,7 @@ const linux_impl = if (builtin.os.tag == .linux) struct {
             // Log detailed error information
             logger.err("Route add failed for {s}: errno={d} ({s})", .{
                 self.target,
-                @intFromEnum(err),
+                @backingInt(err),
                 @tagName(err),
             });
 
@@ -418,7 +418,7 @@ const linux_impl = if (builtin.os.tag == .linux) struct {
             // Log detailed error information
             logger.err("Route delete failed for {s}: errno={d} ({s})", .{
                 self.target,
-                @intFromEnum(err),
+                @backingInt(err),
                 @tagName(err),
             });
 

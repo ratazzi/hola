@@ -39,7 +39,7 @@ pub const LineChannel = struct {
             self.dropped += 1;
             return;
         }
-        self.pending.append(self.allocator, @intFromEnum(stream)) catch {
+        self.pending.append(self.allocator, @backingInt(stream)) catch {
             self.dropped += 1;
             return;
         };

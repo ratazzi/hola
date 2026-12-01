@@ -327,7 +327,7 @@ fn runCommand(allocator: std.mem.Allocator, cmd: []const u8, action: common.Acti
         .signal => |sig| {
             const pkg_list = std.mem.join(allocator, ", ", packages) catch "unknown";
             defer if (pkg_list.ptr != "unknown".ptr) allocator.free(pkg_list);
-            logger.err("[homebrew_package] command killed by signal {d} for package(s): {s}", .{ @intFromEnum(sig), pkg_list });
+            logger.err("[homebrew_package] command killed by signal {d} for package(s): {s}", .{ @backingInt(sig), pkg_list });
             base.recordCommandFailure(term, stderr);
             return common.PackageError.CommandFailed;
         },

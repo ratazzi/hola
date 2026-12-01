@@ -21,7 +21,7 @@ pub const Level = enum {
 
     /// Check if this level should be logged given the current threshold
     pub fn shouldLog(self: Level, threshold: Level) bool {
-        return @intFromEnum(self) <= @intFromEnum(threshold);
+        return @backingInt(self) <= @backingInt(threshold);
     }
 
     /// Get prefix for log messages

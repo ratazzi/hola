@@ -136,13 +136,13 @@ pub fn recordCommandFailureOutput(term: std.process.Child.Term, stdout: []const 
         else
             recordProvisionErrorDetail("command exited with status {d}", .{code}),
         .signal => |signal| if (stderr_summary.len > 0)
-            recordProvisionErrorDetail("command terminated by signal {d}; stderr: {s}", .{ @intFromEnum(signal), stderr_summary })
+            recordProvisionErrorDetail("command terminated by signal {d}; stderr: {s}", .{ @backingInt(signal), stderr_summary })
         else
-            recordProvisionErrorDetail("command terminated by signal {d}", .{@intFromEnum(signal)}),
+            recordProvisionErrorDetail("command terminated by signal {d}", .{@backingInt(signal)}),
         .stopped => |signal| if (stderr_summary.len > 0)
-            recordProvisionErrorDetail("command stopped by signal {d}; stderr: {s}", .{ @intFromEnum(signal), stderr_summary })
+            recordProvisionErrorDetail("command stopped by signal {d}; stderr: {s}", .{ @backingInt(signal), stderr_summary })
         else
-            recordProvisionErrorDetail("command stopped by signal {d}", .{@intFromEnum(signal)}),
+            recordProvisionErrorDetail("command stopped by signal {d}", .{@backingInt(signal)}),
         .unknown => |status| if (stderr_summary.len > 0)
             recordProvisionErrorDetail("command returned unknown status {d}; stderr: {s}", .{ status, stderr_summary })
         else

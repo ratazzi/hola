@@ -355,7 +355,7 @@ fn connectSocket(allocator: std.mem.Allocator, host: []const u8, port: u16) !c_i
             var socket_error: c_int = 0;
             var size: c.socklen_t = @sizeOf(c_int);
             if (c.getsockopt(socket, c.SOL_SOCKET, c.SO_ERROR, &socket_error, &size) != 0 or socket_error != 0) {
-                reason = @tagName(@as(std.posix.E, @enumFromInt(@intCast(socket_error))));
+                reason = @tagName(@as(std.posix.E, @fromBackingInt(@intCast(socket_error))));
                 continue;
             }
         }
