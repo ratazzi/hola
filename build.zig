@@ -126,6 +126,13 @@ pub fn build(b: *std.Build) !void {
         }
     }
 
+    // Zig's bundled musl routes malloc through SmpAllocator, whose per-CPU free
+    // lists are not rebalanced: blocks allocated on a worker thread and freed on
+    // the main thread can pile up unused, inflating a long-running agent's RSS.
+    if (target.result.isMuslLibC()) {
+        if (b.lazyDependency("mimalloc", .{})) |mimalloc| addMimalloc(exe.root_module, mimalloc);
+    }
+
     // Platform-specific configuration
     if (target.result.os.tag == .macos) {
         // macOS: Link Foundation framework for AppleScript support
@@ -201,6 +208,22 @@ pub fn build(b: *std.Build) !void {
     //
     // Lastly, the Zig build system is relatively simple and self-contained,
     // and reading its source code will allow you to master it.
+}
+
+/// Override the libc allocation functions with mimalloc. Zig exports its own
+/// as weak symbols, so these strong definitions win for both C and Zig code.
+fn addMimalloc(mod: *std.Build.Module, mimalloc: *std.Build.Dependency) void {
+    mod.addIncludePath(mimalloc.path("include"));
+    mod.addCSourceFile(.{
+        .file = mimalloc.path("src/static.c"),
+        .flags = &.{
+            "-DMI_MALLOC_OVERRIDE=1",
+            "-DMI_LIBC_MUSL=1",
+            "-DNDEBUG",
+            "-Wno-date-time",
+            "-fno-sanitize=undefined",
+        },
+    });
 }
 
 fn configureLibGit2(step: *std.Build.Step.Compile, b: *std.Build, libgit2_path: std.Build.LazyPath, macos_sdk_path: ?[]const u8) void {

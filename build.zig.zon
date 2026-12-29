@@ -64,6 +64,11 @@
             .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
             .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
         },
+        .mimalloc = .{
+            .url = "https://github.com/microsoft/mimalloc/archive/refs/tags/v2.5.6.tar.gz",
+            .hash = "N-V-__8AAMXsVQDzbClo6d9oX7jjSJyHwPvMGuWNxy2lyLXW",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",
