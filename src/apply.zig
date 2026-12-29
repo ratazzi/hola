@@ -127,6 +127,26 @@ else
 /// Trait-style runner: any Impl that provides installFoundation / installPackagesParallel
 /// can be used here (MacosBootstrap, AptBootstrap, or a test stub).
 fn runWithBootstrap(comptime Impl: type, allocator: std.mem.Allocator, opts: ApplyOptions) !void {
+    const io = global_io.io();
+    const start_time = std.Io.Timestamp.now(io, .awake);
+
+    try runBootstrapPhases(Impl, allocator, opts);
+
+    const elapsed_ms = start_time.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
+    const elapsed_s = @divTrunc(elapsed_ms, std.time.ms_per_s);
+    const elapsed_ms_part = @rem(elapsed_ms, std.time.ms_per_s);
+    const label = if (opts.dry_run) "Dry run" else "Apply";
+    std.debug.print("\n\x1b[1m\x1b[32m✓ {s} complete in {d}.{d:0>3}s\x1b[0m\n", .{
+        label,
+        elapsed_s,
+        @as(u64, @intCast(@abs(elapsed_ms_part))),
+    });
+    if (!opts.dry_run) {
+        std.debug.print("\n\x1b[1m\x1b[32m🎉 All done! You're ready to code.\x1b[0m\n\n", .{});
+    }
+}
+
+fn runBootstrapPhases(comptime Impl: type, allocator: std.mem.Allocator, opts: ApplyOptions) !void {
     // Compile-time "trait" check: Impl must expose the expected functions.
     comptime {
         _ = Impl.installFoundation;
@@ -199,9 +219,6 @@ fn runWithBootstrap(comptime Impl: type, allocator: std.mem.Allocator, opts: App
     if (logger.getLogPath()) |log_file| {
         std.debug.print("\n\x1b[90mLog file: {s}\x1b[0m\n", .{log_file});
     }
-
-    // Show celebration message
-    std.debug.print("\n\x1b[1m\x1b[32m🎉 All done! You're ready to code.\x1b[0m\n\n", .{});
 }
 
 /// Execute the full bootstrap sequence for the current platform.
