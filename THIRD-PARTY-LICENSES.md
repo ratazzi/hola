@@ -45,6 +45,14 @@ The `hola-deps` project provides pre-built binary libraries that this project de
 - **Source**: https://github.com/libgit2/libgit2
 - **Notes**: The linking exception permits linking this library with any program regardless of that program's license
 
+## Source Dependencies
+
+#### mimalloc (v2.5.6)
+- **License**: MIT License
+- **Copyright**: Microsoft Corporation, Daan Leijen
+- **Source**: https://github.com/microsoft/mimalloc
+- **Notes**: Compiled into Linux musl builds only
+
 ## License Compatibility
 
 All dependencies are compatible with this project's MIT License:
