@@ -8,6 +8,22 @@ These fixtures exercise four focused execution flows in each output mode:
 - `hola provision provision.rb`: one converge containing handled failures.
 - `hola provision provision_abort.rb`: one fatal converge.
 
+## Automated checks
+
+Run the CLI tests with Python 3.11 or later from the repository root.
+Set `HOLA_BIN` to the binary for your platform.
+
+```bash
+zig build
+HOLA_BIN=zig-out/bin/hola-macos-aarch64 python3 test/test_provision_output.py -v
+```
+
+Each test uses a temporary directory. The suite checks diagnostics, exit codes,
+redirected logs, terminal resizing, timer cleanup, removed output modes and
+repeat provisioning.
+
+## Manual inspection
+
 Build Hola, then run one mode at a time:
 
 ```bash

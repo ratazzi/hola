@@ -18,8 +18,12 @@ jobs:
         run: mise lint
 
   test:
-    name: Run Tests
-    runs-on: macos-latest
+    name: Run Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v6
 
@@ -36,8 +40,33 @@ jobs:
           echo "Building to verify compilation"
           zig build
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Provision output and idempotency
+        run: |
+          binary=("$PWD"/zig-out/bin/hola-*)
+          HOLA_BIN="${binary[0]}" python3 test/test_provision_output.py -v
+
+      - name: Prepare Linux SSH server
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-server
+          sudo mkdir -p /run/sshd
+
       - name: Remote provision integration tests
         run: bash test/remote_provision.bash "$PWD"/zig-out/bin/hola-*
+
+  musl:
+    name: Linux arm64 musl smoke test
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jdx/mise-action@v2
+      - run: zig build -Dtarget=aarch64-linux-musl
+      - run: ./zig-out/bin/hola-linux-aarch64 --help
 
   build-check:
     name: Build Check (${{ matrix.target.name }})

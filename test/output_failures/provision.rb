@@ -1,4 +1,4 @@
-ROOT = "/tmp/hola-output-failures/provision"
+ROOT = "#{ENV['HOLA_TEST_ROOT'] || '/tmp/hola-output-failures'}/provision"
 READ_ONLY_DIR = "#{ROOT}/read-only"
 PARENT_FILE = "#{ROOT}/parent-is-a-file"
 
