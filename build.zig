@@ -183,6 +183,19 @@ pub fn build(b: *std.Build) !void {
     // command itself, like this: `zig build run -- arg1 arg2 etc`
     run_cmd.addPassthruArgs();
 
+    const bench_module = b.createModule(.{});
+    bench_module.init(b, .{ .existing = exe.root_module });
+    bench_module.root_source_file = b.path("src/bench.zig");
+    const probe = b.addExecutable(.{ .name = "hola-bench", .root_module = bench_module });
+    const bench = b.addSystemCommand(&.{"python3"});
+    bench.addFileArg(b.path("bench/run.py"));
+    bench.addArtifactArg(exe);
+    bench.addArtifactArg(probe);
+    bench.addArgs(&.{ git_commit, @import("builtin").zig_version_string, @tagName(optimize) });
+    bench.addPassthruArgs();
+    bench.has_side_effects = true;
+    b.step("bench", "Measure local CLI and provision performance").dependOn(&bench.step);
+
     // Create test executable for the main executable's root module
     // Note: exe_tests shares exe.root_module, which already has libgit2
     // configured at the module level - no second configureLibGit2 call needed.

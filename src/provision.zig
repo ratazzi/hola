@@ -423,7 +423,7 @@ pub const ProvisionRunner = struct {
         });
     }
 
-    fn resolveSubscriptions(self: *ProvisionRunner) !void {
+    pub fn resolveSubscriptions(self: *ProvisionRunner) !void {
         var subscriber_index: usize = 0;
         while (subscriber_index < self.resources.items.len) : (subscriber_index += 1) {
             if (self.resources.items[subscriber_index].subscriptions_resolved) continue;
