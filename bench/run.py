@@ -119,7 +119,9 @@ def main() -> None:
             if baseline[key] != metadata[key]:
                 parser.error(f"baseline {key} differs: {baseline[key]} vs {metadata[key]}")
     cases = [("help", 0), ("empty", 0), ("plain", 10000), ("live", 10000)]
-    cases += [(case, size) for size in args.sizes for case in ("register", "subscribe", "noop")]
+    cases += [
+        (case, size) for size in args.sizes for case in ("register", "subscribe", "delayed", "noop")
+    ]
     results = {}
     print(
         f"{commit}  Zig {args.zig}  {args.mode}  {metadata['platform']}  {metadata['binary_bytes']} bytes"

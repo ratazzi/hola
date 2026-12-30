@@ -113,7 +113,7 @@ pub const ProvisionRunner = struct {
     display: ?*modern_display.ModernProvisionDisplay = null,
     download_mgr: ?*http.download.Manager = null,
     resource_results: std.ArrayList(ResourceResult) = .empty,
-    delayed_notifications: std.ArrayList(PendingNotification) = .empty,
+    delayed_notifications: std.array_hash_map.Custom(PendingNotification, void, DelayedContext, true) = .empty,
     notification_stack: std.ArrayList(usize) = .empty,
     converged_index: usize = 0,
     converging: bool = false,
@@ -135,7 +135,7 @@ pub const ProvisionRunner = struct {
 
     fn deinit(self: *ProvisionRunner) void {
         freeResourceResults(self.allocator, &self.resource_results);
-        for (self.delayed_notifications.items) |pending| {
+        for (self.delayed_notifications.keys()) |pending| {
             self.allocator.free(pending.source_id);
         }
         self.delayed_notifications.deinit(self.allocator);
@@ -254,17 +254,18 @@ pub const ProvisionRunner = struct {
         defer self.allocator.free(resource_id);
 
         const task = download_mgr.getTask(resource_id) orelse return;
-        const initial_status = task.status.load(.acquire);
-        if (initial_status == .queued or initial_status == .downloading) {
-            var max_wait_iterations: usize = 3000;
-            while (max_wait_iterations > 0) : (max_wait_iterations -= 1) {
-                const status = task.status.load(.acquire);
-                if (status != .queued and status != .downloading) break;
-
-                try display.update();
-                std.Thread.yield() catch {};
-                global_io.io().sleep(.fromNanoseconds(10 * std.time.ns_per_ms), .awake) catch {};
-            }
+        const io = global_io.io();
+        while (true) {
+            const refresh = if (display.region.live) std.Io.Clock.Timestamp.fromNow(io, .{
+                .clock = .awake,
+                .raw = .fromNanoseconds(modern_display.SPINNER_INTERVAL_NS),
+            }) else null;
+            const result = download_mgr.waitForTask(task, refresh) catch |err| {
+                if (err == error.DownloadCanceled) base.recordProvisionErrorDetail("Download canceled for {s}", .{resource_id});
+                return err;
+            };
+            if (result == .finished) break;
+            try display.update();
         }
 
         if (task.status.load(.acquire) == .failed) {
@@ -275,10 +276,6 @@ pub const ProvisionRunner = struct {
             defer self.allocator.free(msg);
             base.recordProvisionErrorDetailSlice(msg);
             return error.DownloadFailed;
-        }
-        if (task.status.load(.acquire) != .completed) {
-            base.recordProvisionErrorDetail("Download timed out for {s}", .{resource_id});
-            return error.DownloadTimeout;
         }
     }
 
@@ -395,33 +392,21 @@ pub const ProvisionRunner = struct {
             if (result.skip_reason == null or !std.mem.eql(u8, result.skip_reason.?, "up to date")) {
                 for (res.notifications.items) |notification| {
                     const source_id = try res.id.toString(self.allocator);
+                    errdefer self.allocator.free(source_id);
                     const pending = PendingNotification{
                         .notification = notification,
                         .source_id = source_id,
                     };
                     if (notification.timing == .immediate) {
-                        immediate.append(self.allocator, pending) catch |err| {
-                            self.allocator.free(source_id);
-                            return err;
-                        };
-                        display.addNotifiedRun();
+                        try immediate.append(self.allocator, pending);
                     } else {
-                        // Delayed actions run once per target/action, even if
-                        // several resources (or a notification chain) request it.
-                        const duplicate = for (self.delayed_notifications.items) |queued| {
-                            if (std.mem.eql(u8, queued.notification.target_resource_id, notification.target_resource_id) and
-                                std.mem.eql(u8, queued.notification.action.action_name, notification.action.action_name)) break true;
-                        } else false;
-                        if (duplicate) {
+                        const entry = try self.delayed_notifications.getOrPut(self.allocator, pending);
+                        if (entry.found_existing) {
                             self.allocator.free(source_id);
                             continue;
                         }
-                        self.delayed_notifications.append(self.allocator, pending) catch |err| {
-                            self.allocator.free(source_id);
-                            return err;
-                        };
-                        display.addNotifiedRun();
                     }
+                    display.addNotifiedRun();
                 }
             }
             return;
@@ -521,17 +506,17 @@ pub const ProvisionRunner = struct {
     }
 
     pub fn flushDelayed(self: *ProvisionRunner) !void {
-        if (self.delayed_notifications.items.len == 0) return;
+        if (self.delayed_notifications.count() == 0) return;
         const display = self.display orelse return error.DisplayNotAttached;
         try display.showNotificationSection("Delayed notifications");
         // Notification targets may enqueue more delayed actions or reallocate
         // the queue. Keep processed entries until the end for deduplication.
         var index: usize = 0;
-        while (index < self.delayed_notifications.items.len) : (index += 1) {
-            const pending = self.delayed_notifications.items[index];
+        while (index < self.delayed_notifications.count()) : (index += 1) {
+            const pending = self.delayed_notifications.keys()[index];
             try processNotification(self.allocator, pending, display);
         }
-        for (self.delayed_notifications.items) |pending| {
+        for (self.delayed_notifications.keys()) |pending| {
             self.allocator.free(pending.source_id);
         }
         self.delayed_notifications.clearRetainingCapacity();
@@ -581,6 +566,19 @@ fn currentRunnerOrNilValue() ?*ProvisionRunner {
 const PendingNotification = struct {
     notification: resources.Notification,
     source_id: []const u8,
+};
+
+// The first source owns the queue position and the diagnostic shown on flush.
+const DelayedContext = struct {
+    pub fn hash(_: @This(), pending: PendingNotification) u32 {
+        const n = pending.notification;
+        return @truncate(std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, n.target_resource_id), n.action.action_name));
+    }
+
+    pub fn eql(_: @This(), a: PendingNotification, b: PendingNotification, _: usize) bool {
+        return std.mem.eql(u8, a.notification.target_resource_id, b.notification.target_resource_id) and
+            std.mem.eql(u8, a.notification.action.action_name, b.notification.action.action_name);
+    }
 };
 
 /// A reusable mruby provisioning session. The value is heap allocated so the
@@ -2514,9 +2512,47 @@ test "delayed notifications keep the first target and execute once in queue orde
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
     try session.runner.convergeFrom(0);
-    try std.testing.expectEqual(2, session.runner.delayed_notifications.items.len);
+    try std.testing.expectEqual(2, session.runner.delayed_notifications.count());
+    try std.testing.expectEqualStrings("ruby_block[source-0]", session.runner.delayed_notifications.keys()[0].source_id);
     try session.runner.flushDelayed();
     try session.evalString("raise 'notification order' unless $events == [:source, :source, :b, :a]");
+}
+
+test "delayed chains suppress processed actions until flush and allow them in the next batch" {
+    const allocator = std.testing.allocator;
+    json.setAllocator(allocator);
+    const session = try Session.open(allocator, .{});
+    defer session.close();
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
+    defer display.deinit();
+    session.runner.attachDisplay(&display);
+    defer session.runner.detachDisplay();
+    try session.evalString(
+        \\$events = []
+        \\ruby_block 'a' do
+        \\  action :nothing
+        \\  block { $events << :a }
+        \\  notifies :run, 'ruby_block[b]', :delayed
+        \\end
+        \\ruby_block 'b' do
+        \\  action :nothing
+        \\  block { $events << :b }
+        \\  notifies :run, 'ruby_block[a]', :delayed
+        \\end
+    );
+    for (0..2) |_| {
+        try session.evalString(
+            \\ruby_block 'start' do
+            \\  block { true }
+            \\  notifies :run, 'ruby_block[a]', :delayed
+            \\  notifies :nothing, 'ruby_block[a]', :delayed
+            \\end
+        );
+        try session.runner.convergeFrom(0);
+        try std.testing.expectEqual(2, session.runner.delayed_notifications.count());
+        try session.runner.flushDelayed();
+    }
+    try session.evalString("raise 'wrong chain' unless $events == [:a, :b, :a, :b]");
 }
 
 test "immediate notification errors unwind the lookup stack" {

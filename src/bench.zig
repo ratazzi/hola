@@ -32,6 +32,35 @@ fn resources(allocator: std.mem.Allocator, count: usize, subscribed: bool) !void
     std.debug.print("{d} {d}\n", .{ registered - start, resolved - registered });
 }
 
+fn delayed(allocator: std.mem.Allocator, count: usize) !void {
+    const session = try Session.open(allocator, .{});
+    defer session.close();
+    const script = try allocator.print(
+        \\ruby_block 'source' do
+        \\  block {{ true }}
+        \\  2.times do
+        \\    {d}.times do |i|
+        \\      notifies :run, "execute[item-#{{i}}]", :delayed
+        \\    end
+        \\  end
+        \\end
+    , .{count});
+    defer allocator.free(script);
+    try session.evalString(script);
+    var output = std.Io.Writer.Allocating.init(allocator);
+    defer output.deinit();
+    var display = try Display.init(allocator, .plain);
+    defer display.deinit();
+    display.region.capture = &output.writer;
+    session.runner.attachDisplay(&display);
+    defer session.runner.detachDisplay();
+    const start = now();
+    try session.runner.convergeFrom(0);
+    const elapsed = now() - start;
+    if (session.runner.delayed_notifications.count() != count) return error.WrongNotificationCount;
+    std.debug.print("{d}\n", .{elapsed});
+}
+
 fn render(allocator: std.mem.Allocator, count: usize, live: bool) !void {
     var output = std.Io.Writer.Allocating.init(allocator);
     defer output.deinit();
@@ -60,10 +89,11 @@ pub fn main(init: std.process.Init) !void {
     @import("json.zig").setAllocator(init.gpa);
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len != 3) return error.InvalidArguments;
-    const mode = std.meta.stringToEnum(enum { register, subscribe, plain, live }, args[1]) orelse return error.InvalidMode;
+    const mode = std.meta.stringToEnum(enum { register, subscribe, delayed, plain, live }, args[1]) orelse return error.InvalidMode;
     const count = try std.fmt.parseInt(usize, args[2], 10);
     switch (mode) {
         .register, .subscribe => try resources(init.gpa, count, mode == .subscribe),
+        .delayed => try delayed(init.gpa, count),
         .plain, .live => try render(init.gpa, count, mode == .live),
     }
 }

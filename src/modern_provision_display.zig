@@ -9,7 +9,7 @@ const resources = @import("resources.zig");
 const SECTION_MARKER = "›";
 
 const SPINNER_FRAMES = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
-const SPINNER_INTERVAL_NS = 80 * std.time.ns_per_ms;
+pub const SPINNER_INTERVAL_NS = 80 * std.time.ns_per_ms;
 
 pub const ResourceFailure = struct {
     resource_type: []const u8,

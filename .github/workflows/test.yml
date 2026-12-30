@@ -47,10 +47,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Provision output and idempotency
+      - name: Provision output, idempotency and parallel downloads
         run: |
           binary=("$PWD"/zig-out/bin/hola-*)
-          HOLA_BIN="${binary[0]}" python3 test/test_provision_output.py -v
+          export HOLA_BIN="${binary[0]}"
+          python3 test/test_provision_output.py -v
+          HOLA_SLOW_TESTS="${{ runner.os == 'Linux' && '1' || '' }}" python3 test/test_download_wait.py -v
 
       - name: Prepare Linux SSH server
         if: runner.os == 'Linux'
