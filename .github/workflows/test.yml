@@ -68,6 +68,18 @@ jobs:
       - run: zig build -Dtarget=aarch64-linux-musl
       - run: ./zig-out/bin/hola-linux-aarch64 --help
 
+  # Branch rules require a check with this exact name.
+  test-result:
+    name: Run Tests
+    needs: [test, musl]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all test jobs to pass
+        run: |
+          [ "${{ needs.test.result }}" = success ]
+          [ "${{ needs.musl.result }}" = success ]
+
   build-check:
     name: Build Check (${{ matrix.target.name }})
     runs-on: macos-latest
