@@ -25,8 +25,8 @@ fn resources(allocator: std.mem.Allocator, count: usize, subscribed: bool) !void
     const registered = now();
     try session.runner.resolveSubscriptions();
     const resolved = now();
-    if (session.runner.resources.items.len != count) return error.WrongResourceCount;
-    for (session.runner.resources.items) |item| {
+    if (session.runner.registry.items().len != count) return error.WrongResourceCount;
+    for (session.runner.registry.items()) |item| {
         if (item.notifications.items.len != @as(usize, @intFromBool(subscribed))) return error.WrongNotificationCount;
     }
     std.debug.print("{d} {d}\n", .{ registered - start, resolved - registered });
@@ -57,7 +57,7 @@ fn delayed(allocator: std.mem.Allocator, count: usize) !void {
     const start = now();
     try session.runner.convergeFrom(0);
     const elapsed = now() - start;
-    if (session.runner.delayed_notifications.count() != count) return error.WrongNotificationCount;
+    if (session.runner.notifications.delayedCount() != count) return error.WrongNotificationCount;
     std.debug.print("{d}\n", .{elapsed});
 }
 
