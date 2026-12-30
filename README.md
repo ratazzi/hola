@@ -477,6 +477,43 @@ The isolated SSH integration suite can be run with OpenSSH installed:
 bash test/remote_provision.bash /absolute/path/to/hola
 ```
 
+## Agent task recovery
+
+Give each one-off operation a unique, non-empty string `task_id` to enable
+recovery. Reuse it for redelivery. Use a new value for an intentional rerun.
+Omit `task_id` for recurring tasks. A fixed `id` such as `file:deploy` is a
+label and the script runs on every delivery. Both `watch` and
+WebSocket modes use the exact endpoint URL and node name to scope IDs. Changing
+either, including credentials in the URL, starts a separate history. Only one
+agent may use a scope at a time.
+
+For systemd services without `HOME`, set `XDG_STATE_HOME` to a persistent
+directory writable by the service user. If both variables are unset, the agent
+continues polling or streaming but skips tasks with `task_id` because it cannot
+record execution. An inaccessible configured state directory stops startup.
+
+The agent records the ID before running the script. If it stops before saving a
+result, a duplicate logs `outcome unknown` and skips execution. Check the node
+before issuing another operation. Successful and failed results are saved before
+the first POST. The agent scans for pending callbacks at startup and again 30
+seconds after each scan finishes, one delivery per event-loop turn. Long tasks
+and polling intervals can delay replay.
+
+For tasks with `task_id`, use a direct callback URL. HTTP 2xx acknowledges the
+result. Network errors, HTTP 408, 429 and 5xx leave it in `pending/` for replay.
+Other responses, including 401, 403, 404 and 410, move it to `failed/` and stop
+replay. Expired signed URLs require a fresh URL from the hub. The hub should
+store `Idempotency-Key` with the result in one
+transaction, apply each result once, and return 2xx for duplicates. A lost
+response can cause the same POST to arrive again.
+
+Keep `$XDG_STATE_HOME/hola/agent` (default `~/.local/state/hola/agent`) private
+and persistent. Pending and archived files contain the callback URL and JSON result
+in plaintext, including any credentials in the URL and any sensitive script
+output. The agent omits the task's top-level `secrets`, `url` and `callback`
+from the JSON body. After acknowledgement it removes the pending file and keeps
+a small marker per ID indefinitely. Removing markers allows old tasks to run again.
+
 ## Performance
 
 ### Built with Zig. Stupid Fast.
