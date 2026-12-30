@@ -3,6 +3,8 @@ const global_io = @import("global_io.zig");
 const mruby = @import("mruby.zig");
 const mruby_module = @import("mruby_module.zig");
 const resources = @import("resources.zig");
+const Registry = @import("provision/registry.zig");
+const Notifications = @import("provision/notifications.zig");
 const modern_display = @import("modern_provision_display.zig");
 const logger = @import("logger.zig");
 const http = @import("http.zig");
@@ -95,26 +97,13 @@ pub const ResourceSelection = union(enum) {
     }
 };
 
-const ResourceIdContext = struct {
-    pub fn hash(_: @This(), id: resources.ResourceId) u64 {
-        return std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, id.type_name), id.name);
-    }
-
-    pub fn eql(_: @This(), a: resources.ResourceId, b: resources.ResourceId) bool {
-        return std.mem.eql(u8, a.type_name, b.type_name) and std.mem.eql(u8, a.name, b.name);
-    }
-};
-
 pub const ProvisionRunner = struct {
     allocator: std.mem.Allocator,
-    resources: std.ArrayList(resources.ResourceWithMetadata),
-    resource_index: std.HashMapUnmanaged(resources.ResourceId, usize, ResourceIdContext, std.hash_map.default_max_load_percentage) = .empty,
-    indexed_count: usize = 0,
+    registry: Registry,
+    notifications: Notifications,
     display: ?*modern_display.ModernProvisionDisplay = null,
     download_mgr: ?*http.download.Manager = null,
     resource_results: std.ArrayList(ResourceResult) = .empty,
-    delayed_notifications: std.array_hash_map.Custom(PendingNotification, void, DelayedContext, true) = .empty,
-    notification_stack: std.ArrayList(usize) = .empty,
     converged_index: usize = 0,
     converging: bool = false,
     last_failed_index: ?usize = null,
@@ -128,29 +117,22 @@ pub const ProvisionRunner = struct {
     fn init(allocator: std.mem.Allocator) ProvisionRunner {
         return .{
             .allocator = allocator,
-            .resources = std.ArrayList(resources.ResourceWithMetadata).empty,
+            .registry = .{ .allocator = allocator },
+            .notifications = .{ .allocator = allocator },
             .output = output_channel.LineChannel.init(allocator),
         };
     }
 
     fn deinit(self: *ProvisionRunner) void {
         freeResourceResults(self.allocator, &self.resource_results);
-        for (self.delayed_notifications.keys()) |pending| {
-            self.allocator.free(pending.source_id);
-        }
-        self.delayed_notifications.deinit(self.allocator);
-        self.notification_stack.deinit(self.allocator);
+        self.notifications.deinit();
         for (self.declaration_display_path.items) |scope| scope.deinit(self.allocator);
         self.declaration_display_path.deinit(self.allocator);
         if (self.current_declaration_phase) |phase| self.allocator.free(phase);
         for (self.phase_names.items) |phase| self.allocator.free(phase);
         self.phase_names.deinit(self.allocator);
         self.output.deinit();
-        self.resource_index.deinit(self.allocator);
-        for (self.resources.items) |*res| {
-            res.deinit(self.allocator);
-        }
-        self.resources.deinit(self.allocator);
+        self.registry.deinit();
     }
 
     pub fn attachDisplay(self: *ProvisionRunner, display: *modern_display.ModernProvisionDisplay) void {
@@ -189,7 +171,7 @@ pub const ProvisionRunner = struct {
 
     pub fn countResources(self: *const ProvisionRunner, selection: ResourceSelection) usize {
         var count: usize = 0;
-        for (self.resources.items) |resource| {
+        for (self.registry.items()) |resource| {
             if (selection.matches(resource.phase)) count += 1;
         }
         return count;
@@ -247,7 +229,7 @@ pub const ProvisionRunner = struct {
     fn waitForDownload(self: *ProvisionRunner, index: usize) !void {
         const download_mgr = self.download_mgr orelse return;
         const display = self.display orelse return error.DisplayNotAttached;
-        const res = &self.resources.items[index];
+        const res = &self.registry.items()[index];
         if (res.resource != .remote_file) return;
 
         const resource_id = try self.allocator.print("{s}[{s}]", .{ res.id.type_name, res.id.name });
@@ -279,12 +261,12 @@ pub const ProvisionRunner = struct {
         }
     }
 
-    fn applyOne(self: *ProvisionRunner, index: usize, immediate: *std.ArrayList(PendingNotification), action: ?[]const u8) !void {
+    fn applyOne(self: *ProvisionRunner, index: usize, immediate: *Notifications.Immediate, action: ?[]const u8) !void {
         const display = self.display orelse return error.DisplayNotAttached;
         base.clearProvisionErrorDetail();
         self.last_failed_index = null;
 
-        const starting_resource = &self.resources.items[index];
+        const starting_resource = &self.registry.items()[index];
         // A notification overrides this invocation, not the declared action.
         const resource = if (action) |name|
             try starting_resource.resource.withAction(name)
@@ -299,7 +281,7 @@ pub const ProvisionRunner = struct {
         );
         try display.update();
         self.waitForDownload(index) catch |err| {
-            const res = &self.resources.items[index];
+            const res = &self.registry.items()[index];
             const detail_msg = base.getProvisionErrorDetail();
             const error_display = detail_msg orelse base.userFacingError(err);
             const diagnostic = base.getCommandDiagnostic();
@@ -342,7 +324,7 @@ pub const ProvisionRunner = struct {
             try display.prepareForDirectOutput();
         }
         const result = resource.apply() catch |err| {
-            const res = &self.resources.items[index];
+            const res = &self.registry.items()[index];
             const detail_msg = base.getProvisionErrorDetail();
             const error_display = detail_msg orelse base.userFacingError(err);
             const diagnostic = base.getCommandDiagnostic();
@@ -376,7 +358,7 @@ pub const ProvisionRunner = struct {
 
         // Applying a ruby_block may append resources and reallocate the list.
         // Always reacquire the pointer after apply() before reading metadata.
-        const res = &self.resources.items[index];
+        const res = &self.registry.items()[index];
         res.was_updated = result.was_updated;
 
         if (result.was_updated) {
@@ -391,22 +373,7 @@ pub const ProvisionRunner = struct {
 
             if (result.skip_reason == null or !std.mem.eql(u8, result.skip_reason.?, "up to date")) {
                 for (res.notifications.items) |notification| {
-                    const source_id = try res.id.toString(self.allocator);
-                    errdefer self.allocator.free(source_id);
-                    const pending = PendingNotification{
-                        .notification = notification,
-                        .source_id = source_id,
-                    };
-                    if (notification.timing == .immediate) {
-                        try immediate.append(self.allocator, pending);
-                    } else {
-                        const entry = try self.delayed_notifications.getOrPut(self.allocator, pending);
-                        if (entry.found_existing) {
-                            self.allocator.free(source_id);
-                            continue;
-                        }
-                    }
-                    display.addNotifiedRun();
+                    if (try self.notifications.enqueue(immediate, res.id, notification)) display.addNotifiedRun();
                 }
             }
             return;
@@ -421,74 +388,45 @@ pub const ProvisionRunner = struct {
         });
     }
 
-    fn findResource(self: *ProvisionRunner, id: resources.ResourceId) !?usize {
-        // The list only grows. ID strings stay valid when the list reallocates.
-        const items = self.resources.items;
-        if (self.indexed_count < items.len) {
-            try self.resource_index.ensureTotalCapacity(self.allocator, @intCast(items.len));
-            for (items[self.indexed_count..], self.indexed_count..) |*item, index| {
-                const entry = self.resource_index.getOrPutAssumeCapacity(item.id);
-                if (!entry.found_existing) entry.value_ptr.* = index;
-            }
-            self.indexed_count = items.len;
-        }
-        return self.resource_index.get(id);
+    pub fn resolveSubscriptions(self: *ProvisionRunner) !void {
+        try Notifications.resolveSubscriptions(&self.registry);
     }
 
-    pub fn resolveSubscriptions(self: *ProvisionRunner) !void {
-        for (self.resources.items) |*subscriber| {
-            if (subscriber.subscriptions_resolved) continue;
-            subscriber.subscriptions_resolved = true;
+    fn processNotification(self: *ProvisionRunner, pending: Notifications.Pending, display: *modern_display.ModernProvisionDisplay) !void {
+        const notif = pending.notification;
+        const index = try self.notifications.enter(&self.registry, notif.target_resource_id);
+        defer self.notifications.leave();
+        try display.showNotification(pending.source_id, notif.target_resource_id, notif.action.action_name);
 
-            const common = subscriber.resource.getCommonProps();
-            for (common.subscriptions.items) |subscription| {
-                const source_id = resources.ResourceId.parse(self.allocator, subscription.target_resource_id) catch |err| switch (err) {
-                    error.InvalidResourceId => continue,
-                    else => return err,
-                };
-                defer source_id.deinit(self.allocator);
-                const index = try self.findResource(source_id) orelse continue;
-                const subscriber_id = try subscriber.id.toString(self.allocator);
-                errdefer self.allocator.free(subscriber_id);
-                const action_name = try self.allocator.dupe(u8, subscription.action.action_name);
-                errdefer self.allocator.free(action_name);
-                try self.resources.items[index].notifications.append(self.allocator, .{
-                    .target_resource_id = subscriber_id,
-                    .action = .{ .action_name = action_name },
-                    .timing = subscription.timing,
-                });
-            }
-        }
+        var nested: Notifications.Immediate = .{};
+        defer nested.deinit(self.allocator);
+        try self.applyOne(index, &nested, notif.action.action_name);
+        for (nested.pending.items) |child| try self.processNotification(child, display);
     }
 
     fn convergeSelection(self: *ProvisionRunner, from_index: usize, selection: ResourceSelection, advance_watermark: bool) !void {
         const display = self.display orelse return error.DisplayNotAttached;
-        if (from_index >= self.resources.items.len) return;
+        if (from_index >= self.registry.items().len) return;
 
         self.converging = true;
         defer self.converging = false;
         try self.resolveSubscriptions();
 
-        var immediate_notifications = std.ArrayList(PendingNotification).empty;
-        defer {
-            for (immediate_notifications.items) |pending| self.allocator.free(pending.source_id);
-            immediate_notifications.deinit(self.allocator);
-        }
+        var immediate: Notifications.Immediate = .{};
+        defer immediate.deinit(self.allocator);
 
         var index = from_index;
-        while (index < self.resources.items.len) : (index += 1) {
+        while (index < self.registry.items().len) : (index += 1) {
             if (advance_watermark) self.converged_index = index + 1;
-            if (self.resources.items[index].converged or !selection.matches(self.resources.items[index].phase)) continue;
+            const entry = &self.registry.items()[index];
+            if (entry.converged or !selection.matches(entry.phase)) continue;
 
             // Mark before apply so a failed resource is never retried by a
             // later incremental or phase-specific converge call.
-            self.resources.items[index].converged = true;
-            try self.applyOne(index, &immediate_notifications, null);
-            for (immediate_notifications.items) |pending| {
-                try processNotification(self.allocator, pending, display);
-            }
-            for (immediate_notifications.items) |pending| self.allocator.free(pending.source_id);
-            immediate_notifications.clearRetainingCapacity();
+            entry.converged = true;
+            try self.applyOne(index, &immediate, null);
+            for (immediate.pending.items) |pending| try self.processNotification(pending, display);
+            immediate.clear(self.allocator);
         }
     }
 
@@ -506,28 +444,20 @@ pub const ProvisionRunner = struct {
     }
 
     pub fn flushDelayed(self: *ProvisionRunner) !void {
-        if (self.delayed_notifications.count() == 0) return;
+        if (self.notifications.delayedCount() == 0) return;
         const display = self.display orelse return error.DisplayNotAttached;
         try display.showNotificationSection("Delayed notifications");
         // Notification targets may enqueue more delayed actions or reallocate
         // the queue. Keep processed entries until the end for deduplication.
         var index: usize = 0;
-        while (index < self.delayed_notifications.count()) : (index += 1) {
-            const pending = self.delayed_notifications.keys()[index];
-            try processNotification(self.allocator, pending, display);
+        while (self.notifications.delayedAt(index)) |pending| : (index += 1) {
+            try self.processNotification(pending, display);
         }
-        for (self.delayed_notifications.keys()) |pending| {
-            self.allocator.free(pending.source_id);
-        }
-        self.delayed_notifications.clearRetainingCapacity();
+        self.notifications.clearDelayed();
     }
 };
 
 threadlocal var current_runner: ?*ProvisionRunner = null;
-
-fn requireRunner() *ProvisionRunner {
-    return current_runner orelse @panic("provision runner is not initialized");
-}
 
 // Poll callback for async executor
 fn pollDisplayUpdate() !void {
@@ -561,25 +491,6 @@ fn pollDisplayUpdate() !void {
 fn currentRunnerOrNilValue() ?*ProvisionRunner {
     return current_runner;
 }
-
-// Pending notification wrapper
-const PendingNotification = struct {
-    notification: resources.Notification,
-    source_id: []const u8,
-};
-
-// The first source owns the queue position and the diagnostic shown on flush.
-const DelayedContext = struct {
-    pub fn hash(_: @This(), pending: PendingNotification) u32 {
-        const n = pending.notification;
-        return @truncate(std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, n.target_resource_id), n.action.action_name));
-    }
-
-    pub fn eql(_: @This(), a: PendingNotification, b: PendingNotification, _: usize) bool {
-        return std.mem.eql(u8, a.notification.target_resource_id, b.notification.target_resource_id) and
-            std.mem.eql(u8, a.notification.action.action_name, b.notification.action.action_name);
-    }
-};
 
 /// A reusable mruby provisioning session. The value is heap allocated so the
 /// threadlocal runner pointer remains stable while resource callbacks execute.
@@ -718,40 +629,6 @@ pub const Session = struct {
     }
 };
 
-fn cloneNotificationsFromCommon(
-    allocator: std.mem.Allocator,
-    common: *const base.CommonProps,
-) !std.ArrayList(resources.Notification) {
-    var notifications = std.ArrayList(resources.Notification).empty;
-    errdefer {
-        for (notifications.items) |notif| notif.deinit(allocator);
-        notifications.deinit(allocator);
-    }
-    for (common.notifications.items) |notif| {
-        const target_id = try allocator.dupe(u8, notif.target_resource_id);
-        const action_name = allocator.dupe(u8, notif.action.action_name) catch |err| {
-            allocator.free(target_id);
-            return err;
-        };
-
-        const notif_copy = resources.Notification{
-            .target_resource_id = target_id,
-            .action = .{ .action_name = action_name },
-            .timing = notif.timing,
-        };
-        notifications.append(allocator, notif_copy) catch |err| {
-            notif_copy.deinit(allocator);
-            return err;
-        };
-    }
-    return notifications;
-}
-
-fn deinitNotifications(allocator: std.mem.Allocator, notifications: *std.ArrayList(resources.Notification)) void {
-    for (notifications.items) |notif| notif.deinit(allocator);
-    notifications.deinit(allocator);
-}
-
 fn makeResourceId(
     allocator: std.mem.Allocator,
     type_name: []const u8,
@@ -765,52 +642,6 @@ fn makeResourceId(
     };
 }
 
-fn cloneDisplayScope(allocator: std.mem.Allocator, scope: resources.DisplayScope) !resources.DisplayScope {
-    const type_name = try allocator.dupe(u8, scope.type_name);
-    errdefer allocator.free(type_name);
-    const name = try allocator.dupe(u8, scope.name);
-    errdefer allocator.free(name);
-    return .{
-        .type_name = type_name,
-        .name = name,
-        .action = try allocator.dupe(u8, scope.action),
-    };
-}
-
-fn currentDisplayDepth(runner: *const ProvisionRunner) usize {
-    const parent_depth = if (runner.current_resource_index) |index|
-        runner.resources.items[index].display_depth + 1
-    else
-        0;
-    return parent_depth + runner.declaration_display_path.items.len;
-}
-
-fn cloneCurrentDisplayPath(runner: *const ProvisionRunner) ![]resources.DisplayScope {
-    const allocator = runner.allocator;
-    const inherited = if (runner.current_resource_index) |index|
-        runner.resources.items[index].display_path
-    else
-        &.{};
-    const total = inherited.len + runner.declaration_display_path.items.len;
-    if (total == 0) return &.{};
-
-    const result = try allocator.alloc(resources.DisplayScope, total);
-    var initialized: usize = 0;
-    errdefer {
-        for (result[0..initialized]) |scope| scope.deinit(allocator);
-        allocator.free(result);
-    }
-    for (inherited) |scope| {
-        result[initialized] = try cloneDisplayScope(allocator, scope);
-        initialized += 1;
-    }
-    for (runner.declaration_display_path.items) |scope| {
-        result[initialized] = try cloneDisplayScope(allocator, scope);
-        initialized += 1;
-    }
-    return result;
-}
-
 fn addResourceWithMetadata(
     comptime T: type,
     mrb: *mruby.mrb_state,
@@ -818,75 +649,26 @@ fn addResourceWithMetadata(
     add_fn: fn (*mruby.mrb_state, mruby.mrb_value, *std.ArrayList(T), std.mem.Allocator) mruby.mrb_value,
     build_id: fn (std.mem.Allocator, *const T) anyerror!resources.ResourceId,
     wrap: fn (T) resources.Resource,
-    get_common_props: fn (*const T) *const base.CommonProps,
 ) mruby.mrb_value {
     const runner = currentRunnerOrNilValue() orelse return mruby.mrb_nil_value();
     const allocator = runner.allocator;
 
-    // Create a temporary ArrayList for this resource type
-    var tmp_resources = std.ArrayList(T).empty;
-    defer tmp_resources.deinit(allocator);
+    var batch = std.ArrayList(T).empty;
+    defer batch.deinit(allocator);
+    const result = add_fn(mrb, self, &batch, allocator);
 
-    // Call the resource-specific Zig add function
-    const result = add_fn(mrb, self, &tmp_resources, allocator);
-
-    // If nothing was added, just return the result from the resource handler
-    if (tmp_resources.items.len == 0) return result;
-
-    // Process all resources in tmp_resources (some resources like systemd_unit create multiple)
-    for (tmp_resources.items) |res| {
-        // Ownership of each temporary resource is transferred either to the
-        // runner or to this error path; the temporary list only owns its buffer.
-        const wrapped = wrap(res);
-
-        // Build ResourceId
-        const id = build_id(allocator, &res) catch {
-            wrapped.deinit(allocator);
-            return mruby.mrb_nil_value();
-        };
-
-        // Copy notifications from common props into metadata
-        const common_ref = get_common_props(&res);
-        var notifications = cloneNotificationsFromCommon(allocator, common_ref) catch {
-            id.deinit(allocator);
-            wrapped.deinit(allocator);
-            return mruby.mrb_nil_value();
-        };
-
-        const phase = if (runner.current_declaration_phase) |name|
-            allocator.dupe(u8, name) catch {
-                deinitNotifications(allocator, &notifications);
-                id.deinit(allocator);
-                wrapped.deinit(allocator);
-                return mruby.mrb_nil_value();
-            }
-        else
-            null;
-
-        const display_path = cloneCurrentDisplayPath(runner) catch {
-            if (phase) |name| allocator.free(name);
-            deinitNotifications(allocator, &notifications);
-            id.deinit(allocator);
-            wrapped.deinit(allocator);
-            return mruby.mrb_nil_value();
-        };
-
-        // Wrap into unified Resource enum
-        var res_with_meta = resources.ResourceWithMetadata{
-            .resource = wrapped,
-            .id = id,
-            .notifications = notifications,
-            .phase = phase,
-            .display_depth = currentDisplayDepth(runner),
-            .display_path = display_path,
-        };
-
-        runner.resources.append(allocator, res_with_meta) catch {
-            res_with_meta.deinit(allocator);
-            return mruby.mrb_nil_value();
-        };
+    // One DSL declaration can emit several resources (e.g. systemd_unit actions).
+    var consumed: usize = 0;
+    defer for (batch.items[consumed..]) |remaining| wrap(remaining).deinit(allocator);
+    for (batch.items) |res| {
+        const id = build_id(allocator, &res) catch return mruby.mrb_nil_value();
+        consumed += 1;
+        runner.registry.add(wrap(res), id, .{
+            .phase = runner.current_declaration_phase,
+            .parent = runner.current_resource_index,
+            .scopes = runner.declaration_display_path.items,
+        }) catch return mruby.mrb_nil_value();
     }
-
     return result;
 }
 
@@ -895,7 +677,6 @@ fn addSimpleResourceWithMetadata(
     comptime type_name: []const u8,
     comptime id_field: []const u8,
     comptime union_field: []const u8,
-    comptime common_field: []const u8,
     mrb: *mruby.mrb_state,
     self: mruby.mrb_value,
     add_fn: fn (*mruby.mrb_state, mruby.mrb_value, *std.ArrayList(T), std.mem.Allocator) mruby.mrb_value,
@@ -907,9 +688,6 @@ fn addSimpleResourceWithMetadata(
         fn wrap(res: T) resources.Resource {
             return @unionInit(resources.Resource, union_field, res);
         }
-        fn getCommonProps(res: *const T) *const base.CommonProps {
-            return &@field(res.*, common_field);
-        }
     };
     return addResourceWithMetadata(
         T,
@@ -918,7 +696,6 @@ fn addSimpleResourceWithMetadata(
         add_fn,
         Adapters.buildId,
         Adapters.wrap,
-        Adapters.getCommonProps,
     );
 }
 
@@ -927,7 +704,6 @@ fn addFixedIdResourceWithMetadata(
     comptime type_name: []const u8,
     comptime fixed_name: []const u8,
     comptime union_field: []const u8,
-    comptime common_field: []const u8,
     mrb: *mruby.mrb_state,
     self: mruby.mrb_value,
     add_fn: fn (*mruby.mrb_state, mruby.mrb_value, *std.ArrayList(T), std.mem.Allocator) mruby.mrb_value,
@@ -940,9 +716,6 @@ fn addFixedIdResourceWithMetadata(
         fn wrap(res: T) resources.Resource {
             return @unionInit(resources.Resource, union_field, res);
         }
-        fn getCommonProps(res: *const T) *const base.CommonProps {
-            return &@field(res.*, common_field);
-        }
     };
     return addResourceWithMetadata(
         T,
@@ -951,7 +724,6 @@ fn addFixedIdResourceWithMetadata(
         add_fn,
         Adapters.buildId,
         Adapters.wrap,
-        Adapters.getCommonProps,
     );
 }
 
@@ -959,7 +731,6 @@ fn addDisplayNameResourceWithMetadata(
     comptime T: type,
     comptime type_name: []const u8,
     comptime union_field: []const u8,
-    comptime common_field: []const u8,
     mrb: *mruby.mrb_state,
     self: mruby.mrb_value,
     add_fn: fn (*mruby.mrb_state, mruby.mrb_value, *std.ArrayList(T), std.mem.Allocator) mruby.mrb_value,
@@ -971,9 +742,6 @@ fn addDisplayNameResourceWithMetadata(
         fn wrap(res: T) resources.Resource {
             return @unionInit(resources.Resource, union_field, res);
         }
-        fn getCommonProps(res: *const T) *const base.CommonProps {
-            return &@field(res.*, common_field);
-        }
     };
     return addResourceWithMetadata(
         T,
@@ -982,7 +750,6 @@ fn addDisplayNameResourceWithMetadata(
         add_fn,
         Adapters.buildId,
         Adapters.wrap,
-        Adapters.getCommonProps,
     );
 }
 
@@ -1000,9 +767,6 @@ fn addMacosDefaultsResourceWithMetadata(
         fn wrap(res: T) resources.Resource {
             return .{ .macos_defaults = res };
         }
-        fn getCommonProps(res: *const T) *const base.CommonProps {
-            return &res.common;
-        }
     };
     return addResourceWithMetadata(
         T,
@@ -1011,44 +775,6 @@ fn addMacosDefaultsResourceWithMetadata(
         resources.macos_defaults.zigAddResource,
         Adapters.buildId,
         Adapters.wrap,
-        Adapters.getCommonProps,
-    );
-}
-
-fn addPackageResourceWithMetadata(
-    mrb: *mruby.mrb_state,
-    self: mruby.mrb_value,
-) mruby.mrb_value {
-    const T = resources.package.Resource;
-    const Adapters = struct {
-        fn buildId(allocator: std.mem.Allocator, res: *const T) !resources.ResourceId {
-            return makeResourceId(allocator, "package", res.displayName());
-        }
-        fn wrap(res: T) resources.Resource {
-            return .{ .package = res };
-        }
-        fn getCommonProps(res: *const T) *const base.CommonProps {
-            if (is_macos) {
-                return switch (res.backend) {
-                    .homebrew => |*hb| &hb.common_props,
-                };
-            } else if (is_linux) {
-                return switch (res.backend) {
-                    .apt => |*apt| &apt.common_props,
-                };
-            } else {
-                unreachable;
-            }
-        }
-    };
-    return addResourceWithMetadata(
-        T,
-        mrb,
-        self,
-        resources.package.zigAddResource,
-        Adapters.buildId,
-        Adapters.wrap,
-        Adapters.getCommonProps,
     );
 }
 
@@ -1060,41 +786,6 @@ fn getShortFileNameFromUrl(url: []const u8) []const u8 {
     return url;
 }
 
-/// Process a notification by finding the target resource and triggering the action
-fn processNotification(allocator: std.mem.Allocator, pending: PendingNotification, display: *modern_display.ModernProvisionDisplay) !void {
-    const runner = requireRunner();
-    const notif = pending.notification;
-
-    // Parse target resource ID
-    const target_id = resources.ResourceId.parse(allocator, notif.target_resource_id) catch |err| {
-        base.recordProvisionErrorDetail("Invalid notification target '{s}': {s}", .{ notif.target_resource_id, @errorName(err) });
-        return err;
-    };
-    defer target_id.deinit(allocator);
-
-    const index = try runner.findResource(target_id) orelse {
-        base.recordProvisionErrorDetail("Notification target '{s}' not found", .{notif.target_resource_id});
-        return error.NotificationTargetNotFound;
-    };
-    for (runner.notification_stack.items) |active_index| {
-        if (active_index == index) {
-            base.recordProvisionErrorDetail("Notification cycle at {s}", .{notif.target_resource_id});
-            return error.NotificationCycle;
-        }
-    }
-    try runner.notification_stack.append(allocator, index);
-    defer _ = runner.notification_stack.pop();
-    try display.showNotification(pending.source_id, notif.target_resource_id, notif.action.action_name);
-
-    var immediate = std.ArrayList(PendingNotification).empty;
-    defer {
-        for (immediate.items) |nested| allocator.free(nested.source_id);
-        immediate.deinit(allocator);
-    }
-    try runner.applyOne(index, &immediate, notif.action.action_name);
-    for (immediate.items) |nested| try processNotification(allocator, nested, display);
-}
-
 // Zig callback for execute resource
 export fn zig_add_execute_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) callconv(.c) mruby.mrb_value {
     return addSimpleResourceWithMetadata(
@@ -1102,7 +793,6 @@ export fn zig_add_execute_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value)
         "execute",
         "name",
         "execute",
-        "common",
         mrb,
         self,
         resources.execute.zigAddResource,
@@ -1116,7 +806,6 @@ export fn zig_add_file_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) ca
         "file",
         "path",
         "file",
-        "common",
         mrb,
         self,
         resources.file.zigAddResource,
@@ -1130,7 +819,6 @@ export fn zig_add_remote_file_resource(mrb: *mruby.mrb_state, self: mruby.mrb_va
         "remote_file",
         "path",
         "remote_file",
-        "common",
         mrb,
         self,
         resources.remote_file.zigAddResource,
@@ -1144,7 +832,6 @@ export fn zig_add_template_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value
         "template",
         "path",
         "template",
-        "common",
         mrb,
         self,
         resources.template.zigAddResource,
@@ -1162,7 +849,6 @@ export fn zig_add_macos_dock_resource(mrb: *mruby.mrb_state, self: mruby.mrb_val
         "macos_dock",
         "Dock",
         "macos_dock",
-        "common",
         mrb,
         self,
         resources.macos_dock.zigAddResource,
@@ -1176,7 +862,6 @@ export fn zig_add_directory_resource(mrb: *mruby.mrb_state, self: mruby.mrb_valu
         "directory",
         "path",
         "directory",
-        "common",
         mrb,
         self,
         resources.directory.zigAddResource,
@@ -1190,7 +875,6 @@ export fn zig_add_link_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) ca
         "link",
         "path",
         "link",
-        "common",
         mrb,
         self,
         resources.link.zigAddResource,
@@ -1204,7 +888,6 @@ export fn zig_add_route_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) c
         "route",
         "target",
         "route",
-        "common",
         mrb,
         self,
         resources.route.zigAddResource,
@@ -1229,7 +912,6 @@ export fn zig_add_xcode_build_resource(mrb: *mruby.mrb_state, self: mruby.mrb_va
         "xcode_build",
         "name",
         "xcode_build",
-        "common",
         mrb,
         self,
         resources.macos_release.zigAddXcodeBuild,
@@ -1245,7 +927,6 @@ export fn zig_add_macos_signing_certificate_resource(mrb: *mruby.mrb_state, self
         "macos_signing_certificate",
         "identity",
         "macos_signing_certificate",
-        "common",
         mrb,
         self,
         resources.macos_release.zigAddSigningCertificate,
@@ -1261,7 +942,6 @@ export fn zig_add_macos_codesign_resource(mrb: *mruby.mrb_state, self: mruby.mrb
         "macos_codesign",
         "path",
         "macos_codesign",
-        "common",
         mrb,
         self,
         resources.macos_release.zigAddCodesign,
@@ -1277,7 +957,6 @@ export fn zig_add_macos_dmg_resource(mrb: *mruby.mrb_state, self: mruby.mrb_valu
         "macos_dmg",
         "path",
         "macos_dmg",
-        "common",
         mrb,
         self,
         resources.macos_release.zigAddDmg,
@@ -1293,7 +972,6 @@ export fn zig_add_macos_notarize_resource(mrb: *mruby.mrb_state, self: mruby.mrb
         "macos_notarize",
         "path",
         "macos_notarize",
-        "common",
         mrb,
         self,
         resources.macos_release.zigAddNotarize,
@@ -1311,7 +989,6 @@ export fn zig_add_apt_repository_resource(mrb: *mruby.mrb_state, self: mruby.mrb
         "apt_repository",
         "name",
         "apt_repository",
-        "common",
         mrb,
         self,
         resources.apt_repository.zigAddResource,
@@ -1329,7 +1006,6 @@ export fn zig_add_systemd_unit_resource(mrb: *mruby.mrb_state, self: mruby.mrb_v
         "systemd_unit",
         "name",
         "systemd_unit",
-        "common",
         mrb,
         self,
         resources.systemd_unit.zigAddResource,
@@ -1347,7 +1023,6 @@ export fn zig_add_mount_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) c
         "mount",
         "mount_point",
         "mount_res",
-        "common",
         mrb,
         self,
         resources.mount_res.zigAddResource,
@@ -1356,7 +1031,14 @@ export fn zig_add_mount_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) c
 
 // Zig callback for package resource (cross-platform)
 export fn zig_add_package_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) callconv(.c) mruby.mrb_value {
-    return addPackageResourceWithMetadata(mrb, self);
+    return addDisplayNameResourceWithMetadata(
+        resources.package.Resource,
+        "package",
+        "package",
+        mrb,
+        self,
+        resources.package.zigAddResource,
+    );
 }
 
 // Zig callback for homebrew_package resource (macOS only)
@@ -1369,7 +1051,6 @@ export fn zig_add_homebrew_package_resource(mrb: *mruby.mrb_state, self: mruby.m
         resources.homebrew_package.Resource,
         "homebrew_package",
         "homebrew_package",
-        "common_props",
         mrb,
         self,
         resources.homebrew_package.zigAddResource,
@@ -1386,7 +1067,6 @@ export fn zig_add_apt_package_resource(mrb: *mruby.mrb_state, self: mruby.mrb_va
         resources.apt_package.Resource,
         "apt_package",
         "apt_package",
-        "common_props",
         mrb,
         self,
         resources.apt_package.zigAddResource,
@@ -1400,7 +1080,6 @@ export fn zig_add_ruby_block_resource(mrb: *mruby.mrb_state, self: mruby.mrb_val
         "ruby_block",
         "name",
         "ruby_block",
-        "common",
         mrb,
         self,
         resources.ruby_block.zigAddResource,
@@ -1414,7 +1093,6 @@ export fn zig_add_git_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) cal
         "git",
         "destination",
         "git",
-        "common",
         mrb,
         self,
         resources.git.zigAddResource,
@@ -1428,7 +1106,6 @@ export fn zig_add_user_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) ca
         "user",
         "username",
         "user",
-        "common",
         mrb,
         self,
         resources.user.zigAddResource,
@@ -1442,7 +1119,6 @@ export fn zig_add_group_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value) c
         "group",
         "group_name",
         "group",
-        "common",
         mrb,
         self,
         resources.group.zigAddResource,
@@ -1456,7 +1132,6 @@ export fn zig_add_aws_kms_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value)
         "aws_kms",
         "name",
         "aws_kms",
-        "common",
         mrb,
         self,
         resources.aws_kms.zigAddResource,
@@ -1470,7 +1145,6 @@ export fn zig_add_file_edit_resource(mrb: *mruby.mrb_state, self: mruby.mrb_valu
         "file_edit",
         "path",
         "file_edit",
-        "common",
         mrb,
         self,
         resources.file_edit.zigAddResource,
@@ -1484,7 +1158,6 @@ export fn zig_add_extract_resource(mrb: *mruby.mrb_state, self: mruby.mrb_value)
         "extract",
         "destination",
         "extract",
-        "common",
         mrb,
         self,
         resources.extract.zigAddResource,
@@ -1526,8 +1199,8 @@ fn statusPair(mrb: *mruby.mrb_state, ok: bool, message: ?[]const u8) mruby.mrb_v
 fn convergeErrorStatus(mrb: *mruby.mrb_state, runner: *ProvisionRunner, err: anyerror) mruby.mrb_value {
     const detail = base.getProvisionErrorDetail() orelse base.userFacingError(err);
     if (runner.last_failed_index) |index| {
-        if (index < runner.resources.items.len) {
-            const id = runner.resources.items[index].id;
+        if (index < runner.registry.items().len) {
+            const id = runner.registry.items()[index].id;
             const message = runner.allocator.print("{s}[{s}]: {s}", .{ id.type_name, id.name, detail }) catch {
                 return statusPair(mrb, false, detail);
             };
@@ -1542,7 +1215,7 @@ export fn zig_converge(mrb: *mruby.mrb_state, self_value: mruby.mrb_value) callc
     _ = self_value;
     const runner = currentRunnerOrNilValue() orelse return statusPair(mrb, false, "provision runner is not initialized");
     if (runner.display == null) return statusPair(mrb, false, "provision display is not attached");
-    if (runner.converging or runner.converged_index >= runner.resources.items.len) {
+    if (runner.converging or runner.converged_index >= runner.registry.items().len) {
         return statusPair(mrb, true, null);
     }
 
@@ -1915,7 +1588,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
 
     // Collect all remote_file resources for parallel download
     // Only pre-download simple files (no conditions like only_if/not_if, and action is :create)
-    for (runner.resources.items) |*res| {
+    for (runner.registry.items()) |*res| {
         if (!selection.matches(res.phase)) continue;
         if (res.resource == .remote_file) {
             const remote_res = &res.resource.remote_file;
@@ -2130,7 +1803,7 @@ test "Session.open exposes every resource through Hola::Resources" {
     defer allocator.free(script);
     try session.evalString(script);
 
-    try std.testing.expectEqual(@as(usize, 1), session.runner.resources.items.len);
+    try std.testing.expectEqual(@as(usize, 1), session.runner.registry.items().len);
     try std.testing.expectEqual(@as(usize, 0), session.runner.converged_index);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(global_io.io(), target, .{}));
 }
@@ -2142,8 +1815,8 @@ test "composite resources preserve their virtual parent display path" {
     defer session.close();
 
     try session.evalString("apt_update('package metadata') { action :update }");
-    try std.testing.expectEqual(@as(usize, 1), session.runner.resources.items.len);
-    const child = session.runner.resources.items[0];
+    try std.testing.expectEqual(@as(usize, 1), session.runner.registry.items().len);
+    const child = session.runner.registry.items()[0];
     try std.testing.expectEqual(@as(usize, 1), child.display_depth);
     try std.testing.expectEqual(@as(usize, 1), child.display_path.len);
     try std.testing.expectEqualStrings("apt_update", child.display_path[0].type_name);
@@ -2166,8 +1839,8 @@ test "composite resource display scope unwinds after a Ruby exception" {
     );
 
     try std.testing.expectEqual(@as(usize, 0), session.runner.declaration_display_path.items.len);
-    try std.testing.expectEqual(@as(usize, 1), session.runner.resources.items.len);
-    const sibling = session.runner.resources.items[0];
+    try std.testing.expectEqual(@as(usize, 1), session.runner.registry.items().len);
+    const sibling = session.runner.registry.items()[0];
     try std.testing.expectEqual(@as(usize, 0), sibling.display_depth);
     try std.testing.expectEqual(@as(usize, 0), sibling.display_path.len);
 }
@@ -2188,11 +1861,11 @@ test "phase marker tags following resources and block form restores declaration 
         \\execute('prepare-two') { action :nothing }
     );
 
-    try std.testing.expectEqual(@as(usize, 4), session.runner.resources.items.len);
-    try std.testing.expect(session.runner.resources.items[0].phase == null);
-    try std.testing.expectEqualStrings("prepare", session.runner.resources.items[1].phase.?);
-    try std.testing.expectEqualStrings("deploy", session.runner.resources.items[2].phase.?);
-    try std.testing.expectEqualStrings("prepare", session.runner.resources.items[3].phase.?);
+    try std.testing.expectEqual(@as(usize, 4), session.runner.registry.items().len);
+    try std.testing.expect(session.runner.registry.items()[0].phase == null);
+    try std.testing.expectEqualStrings("prepare", session.runner.registry.items()[1].phase.?);
+    try std.testing.expectEqualStrings("deploy", session.runner.registry.items()[2].phase.?);
+    try std.testing.expectEqualStrings("prepare", session.runner.registry.items()[3].phase.?);
     try std.testing.expectEqual(@as(usize, 2), session.runner.phase_names.items.len);
     try std.testing.expectEqualStrings("prepare", session.runner.phase_names.items[0]);
     try std.testing.expectEqualStrings("deploy", session.runner.phase_names.items[1]);
@@ -2225,13 +1898,13 @@ test "dynamic resources inherit the executing phase and nested phase blocks rest
     defer session.runner.detachDisplay();
     try session.runner.convergePhase("prepare");
 
-    try std.testing.expectEqual(@as(usize, 5), session.runner.resources.items.len);
-    try std.testing.expectEqualStrings("prepare", session.runner.resources.items[2].phase.?);
-    try std.testing.expectEqualStrings("nested", session.runner.resources.items[3].phase.?);
-    try std.testing.expectEqualStrings("prepare", session.runner.resources.items[4].phase.?);
-    try std.testing.expect(session.runner.resources.items[2].converged);
-    try std.testing.expect(!session.runner.resources.items[3].converged);
-    try std.testing.expect(session.runner.resources.items[4].converged);
+    try std.testing.expectEqual(@as(usize, 5), session.runner.registry.items().len);
+    try std.testing.expectEqualStrings("prepare", session.runner.registry.items()[2].phase.?);
+    try std.testing.expectEqualStrings("nested", session.runner.registry.items()[3].phase.?);
+    try std.testing.expectEqualStrings("prepare", session.runner.registry.items()[4].phase.?);
+    try std.testing.expect(session.runner.registry.items()[2].converged);
+    try std.testing.expect(!session.runner.registry.items()[3].converged);
+    try std.testing.expect(session.runner.registry.items()[4].converged);
 }
 
 test "unphased and named phase resources converge independently" {
@@ -2348,9 +2021,9 @@ test "Holafile imports phases as tasks without leaking the resource DSL" {
 
     try std.testing.expect(mruby.mrb_test(session.mrb.getGlobal("$phase_import_ok")));
     try std.testing.expect(session.runner.current_declaration_phase == null);
-    try std.testing.expectEqual(@as(usize, 2), session.runner.resources.items.len);
-    try std.testing.expectEqualStrings("app:prepare", session.runner.resources.items[0].phase.?);
-    try std.testing.expectEqualStrings("app:deploy", session.runner.resources.items[1].phase.?);
+    try std.testing.expectEqual(@as(usize, 2), session.runner.registry.items().len);
+    try std.testing.expectEqualStrings("app:prepare", session.runner.registry.items()[0].phase.?);
+    try std.testing.expectEqualStrings("app:deploy", session.runner.registry.items()[1].phase.?);
     try std.Io.Dir.cwd().access(io, prepare_path, .{});
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, deploy_path, .{}));
 
@@ -2380,9 +2053,9 @@ test "resources declared while applying inherit the parent display depth" {
     defer session.runner.detachDisplay();
     try session.runner.convergeFrom(0);
 
-    try std.testing.expectEqual(@as(usize, 2), session.runner.resources.items.len);
-    try std.testing.expectEqual(@as(usize, 0), session.runner.resources.items[0].display_depth);
-    try std.testing.expectEqual(@as(usize, 1), session.runner.resources.items[1].display_depth);
+    try std.testing.expectEqual(@as(usize, 2), session.runner.registry.items().len);
+    try std.testing.expectEqual(@as(usize, 0), session.runner.registry.items()[0].display_depth);
+    try std.testing.expectEqual(@as(usize, 1), session.runner.registry.items()[1].display_depth);
 }
 
 test "convergeFrom applies and records results once" {
@@ -2436,10 +2109,10 @@ test "notifies accepts both spellings of the immediate timing" {
         \\end
     );
 
-    try std.testing.expectEqual(@as(usize, 3), session.runner.resources.items.len);
+    try std.testing.expectEqual(@as(usize, 3), session.runner.registry.items().len);
     const timings = [_]resources.NotificationTiming{ .immediate, .immediate, .delayed };
     for (timings, 0..) |expected, index| {
-        const notifications = session.runner.resources.items[index].notifications;
+        const notifications = session.runner.registry.items()[index].notifications;
         try std.testing.expectEqual(@as(usize, 1), notifications.items.len);
         try std.testing.expectEqual(expected, notifications.items[0].timing);
     }
@@ -2468,7 +2141,7 @@ test "subscriptions bind to the first matching type and name across registration
     );
     try session.runner.resolveSubscriptions();
     try session.runner.resolveSubscriptions();
-    const items = session.runner.resources.items;
+    const items = session.runner.registry.items();
     try std.testing.expectEqual(0, items[0].notifications.items.len);
     try std.testing.expectEqual(0, items[3].notifications.items.len);
     const shared = items[2].notifications.items;
@@ -2512,8 +2185,8 @@ test "delayed notifications keep the first target and execute once in queue orde
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
     try session.runner.convergeFrom(0);
-    try std.testing.expectEqual(2, session.runner.delayed_notifications.count());
-    try std.testing.expectEqualStrings("ruby_block[source-0]", session.runner.delayed_notifications.keys()[0].source_id);
+    try std.testing.expectEqual(2, session.runner.notifications.delayedCount());
+    try std.testing.expectEqualStrings("ruby_block[source-0]", session.runner.notifications.delayedAt(0).?.source_id);
     try session.runner.flushDelayed();
     try session.evalString("raise 'notification order' unless $events == [:source, :source, :b, :a]");
 }
@@ -2549,7 +2222,7 @@ test "delayed chains suppress processed actions until flush and allow them in th
             \\end
         );
         try session.runner.convergeFrom(0);
-        try std.testing.expectEqual(2, session.runner.delayed_notifications.count());
+        try std.testing.expectEqual(2, session.runner.notifications.delayedCount());
         try session.runner.flushDelayed();
     }
     try session.evalString("raise 'wrong chain' unless $events == [:a, :b, :a, :b]");
@@ -2578,8 +2251,43 @@ test "immediate notification errors unwind the lookup stack" {
         session.runner.attachDisplay(&display);
         defer session.runner.detachDisplay();
         try std.testing.expectError(case.expected, session.runner.convergeFrom(0));
-        try std.testing.expectEqual(0, session.runner.notification_stack.items.len);
+        try std.testing.expectEqual(0, session.runner.notifications.active.items.len);
     }
+}
+
+test "immediate notifications finish nested actions before siblings and delayed actions" {
+    const allocator = std.testing.allocator;
+    json.setAllocator(allocator);
+    const session = try Session.open(allocator, .{});
+    defer session.close();
+    try session.evalString(
+        \\$events = []
+        \\ruby_block 'source' do
+        \\  block { $events << 'source' }
+        \\  notifies :run, 'ruby_block[first]', :immediate
+        \\  notifies :run, 'ruby_block[second]', :immediate
+        \\end
+        \\ruby_block 'first' do
+        \\  action :nothing
+        \\  block { $events << 'first' }
+        \\  notifies :run, 'ruby_block[nested]', :immediate
+        \\  notifies :run, 'ruby_block[last]', :delayed
+        \\end
+        \\['nested', 'second', 'last'].each do |name|
+        \\  ruby_block name do
+        \\    action :nothing
+        \\    block { $events << name }
+        \\  end
+        \\end
+    );
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
+    defer display.deinit();
+    session.runner.attachDisplay(&display);
+    defer session.runner.detachDisplay();
+    try session.runner.convergeFrom(0);
+    try session.evalString("raise 'immediate order' unless $events == %w[source first nested second]");
+    try session.runner.flushDelayed();
+    try session.evalString("raise 'delayed order' unless $events == %w[source first nested second last]");
 }
 
 test "immediate notification survives resources appended by its target" {
@@ -2617,9 +2325,9 @@ test "immediate notification survives resources appended by its target" {
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
     try session.runner.convergeFrom(0);
-    try std.testing.expectEqual(@as(usize, 35), session.runner.resources.items.len);
-    try std.testing.expectEqual(resources.ruby_block.Resource.Action.nothing, session.runner.resources.items[1].resource.ruby_block.action);
-    try std.testing.expectEqual(@as(usize, 0), session.runner.notification_stack.items.len);
+    try std.testing.expectEqual(@as(usize, 35), session.runner.registry.items().len);
+    try std.testing.expectEqual(resources.ruby_block.Resource.Action.nothing, session.runner.registry.items()[1].resource.ruby_block.action);
+    try std.testing.expectEqual(@as(usize, 0), session.runner.notifications.active.items.len);
 }
 
 test "task prelude supports common Rake task semantics" {
@@ -2785,7 +2493,7 @@ test "task command-line assignments use the environment bridge" {
     const boundary_result = session.mrb.getGlobal("$resource_boundary_result");
     try std.testing.expect(mruby.mrb_test(result));
     try std.testing.expect(mruby.mrb_test(boundary_result));
-    try std.testing.expectEqual(@as(usize, 0), session.runner.resources.items.len);
+    try std.testing.expectEqual(@as(usize, 0), session.runner.registry.items().len);
 }
 
 test "task prelude treats rescued resource failures as handled" {
