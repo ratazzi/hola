@@ -191,7 +191,7 @@ pub fn build(b: *std.Build) !void {
     bench.addFileArg(b.path("bench/run.py"));
     bench.addArtifactArg(exe);
     bench.addArtifactArg(probe);
-    bench.addArgs(&.{ git_commit, @import("builtin").zig_version_string, @tagName(optimize) });
+    bench.addArgs(&.{ @import("builtin").zig_version_string, @tagName(optimize) });
     bench.addPassthruArgs();
     bench.has_side_effects = true;
     b.step("bench", "Measure local CLI and provision performance").dependOn(&bench.step);

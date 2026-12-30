@@ -95,9 +95,21 @@ pub const ResourceSelection = union(enum) {
     }
 };
 
+const ResourceIdContext = struct {
+    pub fn hash(_: @This(), id: resources.ResourceId) u64 {
+        return std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, id.type_name), id.name);
+    }
+
+    pub fn eql(_: @This(), a: resources.ResourceId, b: resources.ResourceId) bool {
+        return std.mem.eql(u8, a.type_name, b.type_name) and std.mem.eql(u8, a.name, b.name);
+    }
+};
+
 pub const ProvisionRunner = struct {
     allocator: std.mem.Allocator,
     resources: std.ArrayList(resources.ResourceWithMetadata),
+    resource_index: std.HashMapUnmanaged(resources.ResourceId, usize, ResourceIdContext, std.hash_map.default_max_load_percentage) = .empty,
+    indexed_count: usize = 0,
     display: ?*modern_display.ModernProvisionDisplay = null,
     download_mgr: ?*http.download.Manager = null,
     resource_results: std.ArrayList(ResourceResult) = .empty,
@@ -134,6 +146,7 @@ pub const ProvisionRunner = struct {
         for (self.phase_names.items) |phase| self.allocator.free(phase);
         self.phase_names.deinit(self.allocator);
         self.output.deinit();
+        self.resource_index.deinit(self.allocator);
         for (self.resources.items) |*res| {
             res.deinit(self.allocator);
         }
@@ -423,37 +436,42 @@ pub const ProvisionRunner = struct {
         });
     }
 
+    fn findResource(self: *ProvisionRunner, id: resources.ResourceId) !?usize {
+        // The list only grows. ID strings stay valid when the list reallocates.
+        const items = self.resources.items;
+        if (self.indexed_count < items.len) {
+            try self.resource_index.ensureTotalCapacity(self.allocator, @intCast(items.len));
+            for (items[self.indexed_count..], self.indexed_count..) |*item, index| {
+                const entry = self.resource_index.getOrPutAssumeCapacity(item.id);
+                if (!entry.found_existing) entry.value_ptr.* = index;
+            }
+            self.indexed_count = items.len;
+        }
+        return self.resource_index.get(id);
+    }
+
     pub fn resolveSubscriptions(self: *ProvisionRunner) !void {
-        var subscriber_index: usize = 0;
-        while (subscriber_index < self.resources.items.len) : (subscriber_index += 1) {
-            if (self.resources.items[subscriber_index].subscriptions_resolved) continue;
-            self.resources.items[subscriber_index].subscriptions_resolved = true;
+        for (self.resources.items) |*subscriber| {
+            if (subscriber.subscriptions_resolved) continue;
+            subscriber.subscriptions_resolved = true;
 
-            const common = self.resources.items[subscriber_index].resource.getCommonProps();
+            const common = subscriber.resource.getCommonProps();
             for (common.subscriptions.items) |subscription| {
-                const source_id = base.notification.ResourceId.parse(self.allocator, subscription.target_resource_id) catch continue;
+                const source_id = resources.ResourceId.parse(self.allocator, subscription.target_resource_id) catch |err| switch (err) {
+                    error.InvalidResourceId => continue,
+                    else => return err,
+                };
                 defer source_id.deinit(self.allocator);
-
-                for (self.resources.items) |*source_res| {
-                    if (!std.mem.eql(u8, source_res.id.type_name, source_id.type_name) or
-                        !std.mem.eql(u8, source_res.id.name, source_id.name)) continue;
-
-                    const subscriber_id = try self.resources.items[subscriber_index].id.toString(self.allocator);
-                    const action_name = self.allocator.dupe(u8, subscription.action.action_name) catch |err| {
-                        self.allocator.free(subscriber_id);
-                        return err;
-                    };
-                    source_res.notifications.append(self.allocator, .{
-                        .target_resource_id = subscriber_id,
-                        .action = .{ .action_name = action_name },
-                        .timing = subscription.timing,
-                    }) catch |err| {
-                        self.allocator.free(subscriber_id);
-                        self.allocator.free(action_name);
-                        return err;
-                    };
-                    break;
-                }
+                const index = try self.findResource(source_id) orelse continue;
+                const subscriber_id = try subscriber.id.toString(self.allocator);
+                errdefer self.allocator.free(subscriber_id);
+                const action_name = try self.allocator.dupe(u8, subscription.action.action_name);
+                errdefer self.allocator.free(action_name);
+                try self.resources.items[index].notifications.append(self.allocator, .{
+                    .target_resource_id = subscriber_id,
+                    .action = .{ .action_name = action_name },
+                    .timing = subscription.timing,
+                });
             }
         }
     }
@@ -1056,34 +1074,27 @@ fn processNotification(allocator: std.mem.Allocator, pending: PendingNotificatio
     };
     defer target_id.deinit(allocator);
 
-    // Find target resource
-    for (runner.resources.items, 0..) |*target_res, index| {
-        if (std.mem.eql(u8, target_res.id.type_name, target_id.type_name) and
-            std.mem.eql(u8, target_res.id.name, target_id.name))
-        {
-            for (runner.notification_stack.items) |active_index| {
-                if (active_index == index) {
-                    base.recordProvisionErrorDetail("Notification cycle at {s}", .{notif.target_resource_id});
-                    return error.NotificationCycle;
-                }
-            }
-            try runner.notification_stack.append(allocator, index);
-            defer _ = runner.notification_stack.pop();
-            try display.showNotification(pending.source_id, notif.target_resource_id, notif.action.action_name);
-
-            var immediate = std.ArrayList(PendingNotification).empty;
-            defer {
-                for (immediate.items) |nested| allocator.free(nested.source_id);
-                immediate.deinit(allocator);
-            }
-            try runner.applyOne(index, &immediate, notif.action.action_name);
-            for (immediate.items) |nested| try processNotification(allocator, nested, display);
-            return;
+    const index = try runner.findResource(target_id) orelse {
+        base.recordProvisionErrorDetail("Notification target '{s}' not found", .{notif.target_resource_id});
+        return error.NotificationTargetNotFound;
+    };
+    for (runner.notification_stack.items) |active_index| {
+        if (active_index == index) {
+            base.recordProvisionErrorDetail("Notification cycle at {s}", .{notif.target_resource_id});
+            return error.NotificationCycle;
         }
     }
+    try runner.notification_stack.append(allocator, index);
+    defer _ = runner.notification_stack.pop();
+    try display.showNotification(pending.source_id, notif.target_resource_id, notif.action.action_name);
 
-    base.recordProvisionErrorDetail("Notification target '{s}' not found", .{notif.target_resource_id});
-    return error.NotificationTargetNotFound;
+    var immediate = std.ArrayList(PendingNotification).empty;
+    defer {
+        for (immediate.items) |nested| allocator.free(nested.source_id);
+        immediate.deinit(allocator);
+    }
+    try runner.applyOne(index, &immediate, notif.action.action_name);
+    for (immediate.items) |nested| try processNotification(allocator, nested, display);
 }
 
 // Zig callback for execute resource
@@ -2433,6 +2444,105 @@ test "notifies accepts both spellings of the immediate timing" {
         const notifications = session.runner.resources.items[index].notifications;
         try std.testing.expectEqual(@as(usize, 1), notifications.items.len);
         try std.testing.expectEqual(expected, notifications.items[0].timing);
+    }
+}
+
+test "subscriptions bind to the first matching type and name across registration batches" {
+    const allocator = std.testing.allocator;
+    json.setAllocator(allocator);
+    const session = try Session.open(allocator, .{});
+    defer session.close();
+    try session.evalString(
+        \\file 'shared'
+        \\execute 'first' do
+        \\  subscribes :run, 'execute[shared]', :delayed
+        \\end
+        \\execute 'shared'
+        \\execute 'shared'
+    );
+    try session.runner.resolveSubscriptions();
+    try session.evalString(
+        \\32.times { |i| execute "later-#{i}" }
+        \\execute 'second' do
+        \\  subscribes :run, 'execute[shared]', :delayed
+        \\  subscribes :run, 'execute[later-31]', :immediately
+        \\end
+    );
+    try session.runner.resolveSubscriptions();
+    try session.runner.resolveSubscriptions();
+    const items = session.runner.resources.items;
+    try std.testing.expectEqual(0, items[0].notifications.items.len);
+    try std.testing.expectEqual(0, items[3].notifications.items.len);
+    const shared = items[2].notifications.items;
+    try std.testing.expectEqual(2, shared.len);
+    try std.testing.expectEqualStrings("execute[first]", shared[0].target_resource_id);
+    try std.testing.expectEqualStrings("execute[second]", shared[1].target_resource_id);
+    const later = items[items.len - 2].notifications.items;
+    try std.testing.expectEqual(1, later.len);
+    try std.testing.expectEqualStrings("execute[second]", later[0].target_resource_id);
+}
+
+test "delayed notifications keep the first target and execute once in queue order" {
+    const allocator = std.testing.allocator;
+    json.setAllocator(allocator);
+    const session = try Session.open(allocator, .{});
+    defer session.close();
+    try session.evalString(
+        \\$events = []
+        \\2.times do |i|
+        \\  ruby_block "source-#{i}" do
+        \\    block { $events << :source }
+        \\    notifies :run, 'ruby_block[b]', :delayed
+        \\    notifies :run, 'ruby_block[a]', :delayed
+        \\  end
+        \\end
+        \\ruby_block 'a' do
+        \\  action :nothing
+        \\  block { $events << :a }
+        \\end
+        \\ruby_block 'b' do
+        \\  action :nothing
+        \\  block { $events << :b }
+        \\end
+        \\ruby_block 'b' do
+        \\  action :nothing
+        \\  block { raise 'wrong target' }
+        \\end
+    );
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
+    defer display.deinit();
+    session.runner.attachDisplay(&display);
+    defer session.runner.detachDisplay();
+    try session.runner.convergeFrom(0);
+    try std.testing.expectEqual(2, session.runner.delayed_notifications.items.len);
+    try session.runner.flushDelayed();
+    try session.evalString("raise 'notification order' unless $events == [:source, :source, :b, :a]");
+}
+
+test "immediate notification errors unwind the lookup stack" {
+    const allocator = std.testing.allocator;
+    json.setAllocator(allocator);
+    const cases = [_]struct { target: []const u8, expected: anyerror }{
+        .{ .target = "missing", .expected = error.NotificationTargetNotFound },
+        .{ .target = "self", .expected = error.NotificationCycle },
+    };
+    for (cases) |case| {
+        const session = try Session.open(allocator, .{});
+        defer session.close();
+        const script = try allocator.print(
+            \\ruby_block 'self' do
+            \\  block {{ true }}
+            \\  notifies :run, 'ruby_block[{s}]', :immediate
+            \\end
+        , .{case.target});
+        defer allocator.free(script);
+        try session.evalString(script);
+        var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
+        defer display.deinit();
+        session.runner.attachDisplay(&display);
+        defer session.runner.detachDisplay();
+        try std.testing.expectError(case.expected, session.runner.convergeFrom(0));
+        try std.testing.expectEqual(0, session.runner.notification_stack.items.len);
     }
 }
 
