@@ -86,7 +86,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="zig build bench --")
     parser.add_argument("hola", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("probe", type=Path, help=argparse.SUPPRESS)
-    for name in ("commit", "zig", "mode"):
+    for name in ("zig", "mode"):
         parser.add_argument(name, help=argparse.SUPPRESS)
     parser.add_argument("--sizes", nargs="+", type=positive)
     parser.add_argument("--samples", type=positive)
@@ -99,8 +99,13 @@ def main() -> None:
     args.samples = args.samples or (1 if debug else 5)
     args.hola = args.hola.resolve()
     args.probe = args.probe.resolve()
+    commit = subprocess.check_output(
+        ["git", "describe", "--always", "--abbrev=7", "--dirty", "--match", ""],
+        cwd=Path(__file__).resolve().parent,
+        text=True,
+    ).strip()
     metadata = {
-        "commit": args.commit,
+        "commit": commit,
         "zig": args.zig,
         "mode": args.mode,
         "platform": platform.platform(),
@@ -117,7 +122,7 @@ def main() -> None:
     cases += [(case, size) for size in args.sizes for case in ("register", "subscribe", "noop")]
     results = {}
     print(
-        f"{args.commit}  Zig {args.zig}  {args.mode}  {metadata['platform']}  {metadata['binary_bytes']} bytes"
+        f"{commit}  Zig {args.zig}  {args.mode}  {metadata['platform']}  {metadata['binary_bytes']} bytes"
     )
     print(f"{args.warmup} warmup, {args.samples} samples per case")
     print(
