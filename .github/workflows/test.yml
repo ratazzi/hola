@@ -30,6 +30,9 @@ jobs:
       - name: Setup Zig
         uses: jdx/mise-action@v2
 
+      - name: Prefetch Zig dependencies
+        run: .github/prefetch-zig-deps.sh
+
       - name: Run tests
         run: |
           echo "Running tests with bundled dependencies"
@@ -65,6 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: jdx/mise-action@v2
+      - run: .github/prefetch-zig-deps.sh
       - run: zig build -Dtarget=aarch64-linux-musl
       - run: ./zig-out/bin/hola-linux-aarch64 --help
 
@@ -95,6 +99,9 @@ jobs:
 
       - name: Setup Zig
         uses: jdx/mise-action@v2
+
+      - name: Prefetch Zig dependencies
+        run: .github/prefetch-zig-deps.sh
 
       - name: Build for ${{ matrix.target.name }}
         run: |
