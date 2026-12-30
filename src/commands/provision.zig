@@ -11,7 +11,7 @@ const remote_protocol = @import("../remote_protocol.zig");
 
 const params = clap.parseParamsComptime(
     \\-h, --help            Show help for provision
-    \\-o, --output <MODE>   Output mode: normal (default) or compact
+    \\-o, --output <MODE>   Output mode: pretty (default) or plain
     \\    --phase <NAME>     Execute only the named phase
     \\    --data-bag <JSON>        JSON string to inject as data_bag
     \\    --data-bag-url <URL>     Fetch data_bag JSON from URL
@@ -236,13 +236,14 @@ fn runRemoteWorker(allocator: std.mem.Allocator) !void {
     defer parsed.deinit();
     const request = parsed.value;
     if (request.version != remote_protocol.VERSION) return error.RemoteProtocolMismatch;
+    const output_mode = try common.parseOutputMode(request.output_mode);
     // Open the controller-created file without replacing its owner or permissions.
     const result_file = try std.Io.Dir.cwd().openFile(io, request.result_path, .{ .mode = .write_only });
     defer result_file.close(io);
     var result = provision.run(allocator, .{
         .script_path = request.script_path,
         .phase = request.phase,
-        .output_mode = request.output_mode,
+        .output_mode = output_mode,
         .params_json = request.params_json,
         .secrets_json = request.secrets_json,
     }) catch |err| {
@@ -282,7 +283,7 @@ fn printHelp(reason: ?[]const u8) !void {
         \\Supports both local files and remote URLs.
         \\
         \\Options:
-        \\  -o, --output MODE          Output mode: normal (default) or compact
+        \\  -o, --output MODE          Output mode: pretty (default) or plain
         \\      --phase NAME           Execute only the named phase
         \\      --data-bag JSON        JSON string to inject as data_bag
         \\      --data-bag-url URL     Fetch data_bag JSON from URL
@@ -317,7 +318,7 @@ fn printHelp(reason: ?[]const u8) !void {
         \\    --client-cert cert.pem --client-key key.pem provision.rb
         \\
         \\  # With output mode
-        \\  hola provision --output compact provision.rb
+        \\  hola provision --output plain provision.rb
         \\  hola provision --phase deploy scripts/deploy.rb
         \\
         \\  # Remote provision (uploads this binary, or downloads the matching release)

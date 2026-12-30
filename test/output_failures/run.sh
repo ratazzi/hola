@@ -77,15 +77,15 @@ run_mode() {
 }
 
 case "${1:-both}" in
-  normal|compact)
+  pretty|plain)
     run_mode "$1"
     ;;
   both)
-    run_mode normal
-    run_mode compact
+    run_mode pretty
+    run_mode plain
     ;;
   *)
-    echo "Usage: $0 [normal|compact|both]" >&2
+    echo "Usage: $0 [pretty|plain|both]" >&2
     exit 2
     ;;
 esac

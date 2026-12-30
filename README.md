@@ -216,13 +216,13 @@ hola run -T                      # List described tasks
 hola run -P                      # Show prerequisites
 hola run -n build                # Dry run
 hola run --trace build           # Trace task invocation
-hola run --output compact build  # Animated spinner for established scripts
+hola run --output plain build    # No live timer
 ```
 
-Normal output is the default, including on a TTY. It is append-only and shows
-resource actions, nested composite resources, live command streams, change details,
-and structured failure diagnostics. `--output compact` enables the animated spinner;
-the older `plain` and `pretty` mode names remain accepted as aliases.
+Output is a log of resource actions, nested composite resources, live command streams,
+change details, and structured failure diagnostics. The default `--output pretty` also
+shows the elapsed time below the log while a resource runs; `--output plain` prints only
+the log. When the output is not a terminal, both are identical.
 
 The embedded mruby task runtime is inspired by Rake rather than compatible with it.
 It covers the common task surface: dependencies, namespaces,

@@ -23,7 +23,7 @@ const glob = @import("glob.zig");
 
 pub const Options = struct {
     script_path: []const u8,
-    output_mode: modern_display.OutputMode = .normal,
+    output_mode: modern_display.OutputMode = .pretty,
     phase: ?[]const u8 = null,
     params_json: ?[]const u8 = null, // JSON string for data_bag injection
     secrets_json: ?[]const u8 = null, // JSON string for secrets_bag injection
@@ -174,19 +174,19 @@ pub const ProvisionRunner = struct {
         self.current_declaration_phase = next;
     }
 
-    pub fn hasPhase(self: *const ProvisionRunner, name: []const u8) bool {
-        for (self.phase_names.items) |phase| {
-            if (std.mem.eql(u8, phase, name)) return true;
-        }
-        return false;
-    }
-
     pub fn countResources(self: *const ProvisionRunner, selection: ResourceSelection) usize {
         var count: usize = 0;
         for (self.resources.items) |resource| {
             if (selection.matches(resource.phase)) count += 1;
         }
         return count;
+    }
+
+    pub fn hasPhase(self: *const ProvisionRunner, name: []const u8) bool {
+        for (self.phase_names.items) |phase| {
+            if (std.mem.eql(u8, phase, name)) return true;
+        }
+        return false;
     }
 
     const ResultFields = struct {
@@ -287,9 +287,6 @@ pub const ProvisionRunner = struct {
             starting_resource.display_depth,
             starting_resource.display_path,
         );
-        if (starting_resource.resource.getCommand()) |command| {
-            try display.showCommand(command);
-        }
         try display.update();
         self.waitForDownload(index) catch |err| {
             const res = &self.resources.items[index];
@@ -330,6 +327,10 @@ pub const ProvisionRunner = struct {
         const previous_resource_index = self.current_resource_index;
         self.current_resource_index = index;
         defer self.current_resource_index = previous_resource_index;
+        const common = starting_resource.resource.getCommonProps();
+        if (resource == .ruby_block or common.only_if_block != null or common.not_if_block != null) {
+            try display.prepareForDirectOutput();
+        }
         const result = resource.apply() catch |err| {
             const res = &self.resources.items[index];
             const detail_msg = base.getProvisionErrorDetail();
@@ -369,7 +370,7 @@ pub const ProvisionRunner = struct {
         res.was_updated = result.was_updated;
 
         if (result.was_updated) {
-            try display.resourceUpdated(res.id.type_name, res.id.name, result.action, result.skip_reason, result.output);
+            try display.resourceUpdated(res.id.type_name, result.action, result.output);
             try display.update();
             try self.recordResult(res.id, res.phase, .{
                 .action = result.action,
@@ -390,6 +391,7 @@ pub const ProvisionRunner = struct {
                             self.allocator.free(source_id);
                             return err;
                         };
+                        display.addNotifiedRun();
                     } else {
                         // Delayed actions run once per target/action, even if
                         // several resources (or a notification chain) request it.
@@ -405,13 +407,14 @@ pub const ProvisionRunner = struct {
                             self.allocator.free(source_id);
                             return err;
                         };
+                        display.addNotifiedRun();
                     }
                 }
             }
             return;
         }
 
-        try display.resourceSkipped(res.id.type_name, res.id.name, result.action, result.skip_reason);
+        try display.resourceSkipped(result.action, result.skip_reason);
         try display.update();
         try self.recordResult(res.id, res.phase, .{
             .action = result.action,
@@ -542,7 +545,7 @@ fn pollDisplayUpdate() !void {
                 try display.printCommandLine(stream, batch.bytes[line_start..line_end]);
                 index = line_end + 1;
             }
-            if (batch.dropped > 0 and !display.isCompact()) {
+            if (batch.dropped > 0) {
                 var message_buf: [128]u8 = undefined;
                 const message = try std.fmt.bufPrint(&message_buf, "   [hola] dropped {d} live output lines", .{batch.dropped});
                 try display.printLine(message);
@@ -1840,6 +1843,15 @@ fn injectSecrets(mrb: *mruby.mrb_state, secrets_json: []const u8) !void {
     try injectJsonGlobal(mrb, "$_hola_secrets", secrets_json);
 }
 
+fn convergeAll(runner: *ProvisionRunner, phase: ?[]const u8) !void {
+    if (phase) |name| {
+        try runner.convergePhase(name);
+    } else {
+        try runner.convergeFrom(0);
+    }
+    try runner.flushDelayed();
+}
+
 pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
     const session = try Session.open(allocator, .{
         .params_json = opts.params_json,
@@ -1861,7 +1873,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
         }
         break :blk .{ .phase = phase };
     } else .all;
-    runner.start_time = std.Io.Timestamp.now(global_io.io(), .real).toNanoseconds();
+    runner.start_time = std.Io.Timestamp.now(global_io.io(), .awake).toNanoseconds();
 
     // Initialize modern display with the specified output mode
     var display = try modern_display.ModernProvisionDisplay.init(allocator, opts.output_mode);
@@ -1879,7 +1891,6 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
         try display.showSection("Applying configuration");
     }
 
-    // Set total number of resources for progress display
     display.setTotalResources(runner.countResources(selection));
 
     // Phase 0: Start parallel downloads for remote files
@@ -1892,63 +1903,6 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
     defer download_mgr.deinit();
     download_mgr.setCurrent();
     defer http.download.Manager.clearCurrent();
-
-    // Set up progress callback for display
-    const ProgressContext = struct {
-        display: *modern_display.ModernProvisionDisplay,
-        allocator: std.mem.Allocator,
-        tasks: *std.ArrayList(http.download.Task),
-        mutex: *std.Io.Mutex,
-        initialized: [256]std.atomic.Value(bool), // Fixed size array with atomic values
-
-        fn callback(ctx_ptr: *anyopaque, task_index: usize, downloaded: usize, total: usize) void {
-            const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
-
-            ctx.mutex.lockUncancelable(global_io.io());
-            defer ctx.mutex.unlock(global_io.io());
-
-            if (task_index >= ctx.tasks.items.len or task_index >= 256) return;
-
-            const task = &ctx.tasks.items[task_index];
-            const display_name = task.display_name;
-
-            // Check if we've initialized the display for this task
-            const is_initialized = ctx.initialized[task_index].load(.acquire);
-
-            if (total > 0) {
-                if (!is_initialized) {
-                    // First time seeing total > 0, initialize download display
-                    ctx.display.addDownload(display_name, total) catch {};
-                    ctx.initialized[task_index].store(true, .release);
-                } else if (downloaded > 0) {
-                    // Subsequent updates with progress
-                    ctx.display.updateDownload(display_name, downloaded) catch {};
-                }
-            }
-
-            // Mark as complete
-            if (downloaded >= total and total > 0) {
-                ctx.display.finishDownload(display_name, true) catch {};
-            }
-        }
-    };
-
-    var progress_mutex: std.Io.Mutex = .init;
-    const progress_ctx = try allocator.create(ProgressContext);
-    defer allocator.destroy(progress_ctx);
-    progress_ctx.* = .{
-        .display = &display,
-        .allocator = allocator,
-        .tasks = &download_mgr.tasks,
-        .mutex = &progress_mutex,
-        .initialized = undefined, // Will initialize below
-    };
-    // Initialize all atomic values to false
-    for (&progress_ctx.initialized) |*init| {
-        init.* = std.atomic.Value(bool).init(false);
-    }
-
-    download_mgr.setDisplay(@ptrCast(progress_ctx), ProgressContext.callback);
 
     // Collect all remote_file resources for parallel download
     // Only pre-download simple files (no conditions like only_if/not_if, and action is :create)
@@ -2035,14 +1989,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
 
     const has_downloads = download_mgr.tasks.items.len > 0;
     if (has_downloads) {
-        try display.showSectionWithLevel("Downloads", 3);
-
-        const download_names = try allocator.alloc([]const u8, download_mgr.tasks.items.len);
-        defer allocator.free(download_names);
-        for (download_mgr.tasks.items, 0..) |task, idx| {
-            download_names[idx] = task.display_name;
-        }
-        try display.reserveDownloadSlots(download_names);
+        try display.showSubsection("Downloads");
     }
 
     // Start background download processing if we have tasks
@@ -2064,17 +2011,15 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
     // With downloads present, name both phases. For the common resources-only
     // path, the primary heading already provides enough context.
     if (has_downloads) {
-        try display.showSectionWithLevel("Resources", 3);
+        try display.showSubsection("Resources");
     }
 
-    // Start the real-time timer spinner (after all download spinners are created)
     try display.startTimer(runner.start_time);
-    if (opts.phase) |phase| {
-        try runner.convergePhase(phase);
-    } else {
-        try runner.convergeFrom(0);
-    }
-    try runner.flushDelayed();
+    convergeAll(runner, opts.phase) catch |err| {
+        display.markRunFailed();
+        try display.showSummary("Provisioning");
+        return err;
+    };
 
     // Wait for download thread to complete
     if (download_thread) |thread| {
@@ -2092,16 +2037,17 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
     }
 
     // Show execution summary with duration
-    try display.showSummaryWithDuration(0, 0);
+    try display.showSummary("Provisioning");
 
     // Compute duration
-    const end_time: i128 = std.Io.Timestamp.now(global_io.io(), .real).toNanoseconds();
+    const end_time: i128 = std.Io.Timestamp.now(global_io.io(), .awake).toNanoseconds();
     const elapsed_ms = @divTrunc(end_time - runner.start_time, std.time.ns_per_ms);
 
     return ProvisionResult{
         .executed_count = display.executed_count,
         .updated_count = display.updated_count,
-        .skipped_count = display.skipped_count,
+        // Consumers of the result count every unchanged resource as skipped.
+        .skipped_count = display.up_to_date_count + display.skipped_count,
         .failed_count = display.failed_count,
         .duration_ms = @intCast(elapsed_ms),
         .resource_results = runner.takeResults(),
@@ -2264,7 +2210,7 @@ test "dynamic resources inherit the executing phase and nested phase blocks rest
         \\execute('deploy-resource') { action :nothing }
     );
 
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
@@ -2313,11 +2259,10 @@ test "unphased and named phase resources converge independently" {
     defer allocator.free(script);
     try session.evalString(script);
 
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
-    display.setTotalResources(3);
 
     try session.runner.convergeUnphasedFrom(0);
     try std.Io.Dir.cwd().access(io, shared_path, .{});
@@ -2370,11 +2315,11 @@ test "Holafile imports phases as tasks without leaking the resource DSL" {
 
     const session = try Session.open(allocator, .{ .mode = .task });
     defer session.close();
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
-    session.runner.start_time = std.Io.Timestamp.now(io, .real).toNanoseconds();
+    session.runner.start_time = std.Io.Timestamp.now(io, .awake).toNanoseconds();
     try display.startTimer(session.runner.start_time);
     try session.loadTaskPrelude();
 
@@ -2420,7 +2365,7 @@ test "resources declared while applying inherit the parent display depth" {
         \\end
     );
 
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
@@ -2448,11 +2393,10 @@ test "convergeFrom applies and records results once" {
     defer allocator.free(script);
     try session.evalString(script);
 
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
-    display.setTotalResources(1);
 
     try session.runner.convergeFrom(0);
     try std.testing.expectEqual(@as(usize, 1), session.runner.resource_results.items.len);
@@ -2522,7 +2466,7 @@ test "immediate notification survives resources appended by its target" {
         \\end
     );
 
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
@@ -2672,11 +2616,11 @@ test "task command-line assignments use the environment bridge" {
     defer session.close();
     defer session.evalString("ENV.delete('HOLA_TASK_TEST_ENV')") catch {};
 
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
-    session.runner.start_time = std.Io.Timestamp.now(global_io.io(), .real).toNanoseconds();
+    session.runner.start_time = std.Io.Timestamp.now(global_io.io(), .awake).toNanoseconds();
     try display.startTimer(session.runner.start_time);
 
     try session.loadTaskPrelude();
@@ -2704,11 +2648,11 @@ test "task prelude treats rescued resource failures as handled" {
     const session = try Session.open(allocator, .{ .mode = .task });
     defer session.close();
 
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();
-    session.runner.start_time = std.Io.Timestamp.now(global_io.io(), .real).toNanoseconds();
+    session.runner.start_time = std.Io.Timestamp.now(global_io.io(), .awake).toNanoseconds();
     try display.startTimer(session.runner.start_time);
 
     try session.loadTaskPrelude();
@@ -2741,7 +2685,7 @@ test "protected ruby_block failure returns a converge status and session remains
     const session = try Session.open(allocator, .{});
     defer session.close();
 
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
     session.runner.attachDisplay(&display);
     defer session.runner.detachDisplay();

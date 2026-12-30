@@ -14,7 +14,7 @@ const params = clap.parseParamsComptime(
     \\-P, --prerequisites          Show task prerequisites
     \\-n, --dry-run                Show tasks without executing actions
     \\-t, --trace                  Trace task invocation and execution
-    \\-o, --output <MODE>          Output mode: normal (default) or compact
+    \\-o, --output <MODE>          Output mode: pretty (default) or plain
     \\    --data-bag <JSON>        JSON string to inject as data_bag
     \\    --data-bag-url <URL>     Fetch data_bag JSON from URL
     \\    --secrets-bag <JSON>     JSON string to inject as secrets_bag
@@ -192,7 +192,6 @@ fn runWithArgs(allocator: std.mem.Allocator, args: RunArgs, leading_task: ?[]con
     session.mrb.setGlobal("$hola_run_prerequisites", if (args.list_prerequisites) mruby.zig_mrb_true_value() else mruby.zig_mrb_false_value());
     session.mrb.setGlobal("$hola_run_dry", if (args.dry_run) mruby.zig_mrb_true_value() else mruby.zig_mrb_false_value());
     session.mrb.setGlobal("$hola_run_trace", if (args.trace) mruby.zig_mrb_true_value() else mruby.zig_mrb_false_value());
-    session.mrb.setGlobal("$hola_run_pretty", if (output_mode == .compact) mruby.zig_mrb_true_value() else mruby.zig_mrb_false_value());
     session.mrb.setGlobal("$hola_run_capture_output", if (!args.list_tasks and !args.list_prerequisites) mruby.zig_mrb_true_value() else mruby.zig_mrb_false_value());
     try session.loadTaskPrelude();
 
@@ -204,8 +203,7 @@ fn runWithArgs(allocator: std.mem.Allocator, args: RunArgs, leading_task: ?[]con
     if (!args.list_tasks and !args.list_prerequisites) {
         display = try modern_display.ModernProvisionDisplay.init(allocator, output_mode);
         session.runner.attachDisplay(&display.?);
-        display.?.setTotalResources(0);
-        session.runner.start_time = std.Io.Timestamp.now(io, .real).toNanoseconds();
+        session.runner.start_time = std.Io.Timestamp.now(io, .awake).toNanoseconds();
         try display.?.startTimer(session.runner.start_time);
     }
     defer if (display) |*active_display| {
@@ -223,7 +221,7 @@ fn runWithArgs(allocator: std.mem.Allocator, args: RunArgs, leading_task: ?[]con
     const exit_code: u8 = if (!mruby.mrb_test(status)) 1 else @intCast(mruby.mrb_fixnum(mrb, status));
     if (display) |*active_display| {
         if (exit_code != 0) active_display.markRunFailed();
-        try active_display.showTaskSummaryWithDuration(0, 0);
+        try active_display.showSummary("Task run");
     }
     return exit_code;
 }
@@ -293,7 +291,7 @@ fn printHelp() !void {
         \\  -P, --prerequisites  Show task prerequisites
         \\  -n, --dry-run        Trace tasks without executing their actions
         \\  -t, --trace          Trace task invocation and execution
-        \\  -o, --output MODE    Output mode: normal (default) or compact
+        \\  -o, --output MODE    Output mode: pretty (default) or plain
         \\      --data-bag JSON        Inject data_bag JSON
         \\      --data-bag-url URL     Fetch data_bag JSON
         \\      --secrets-bag JSON     Inject secrets_bag JSON
