@@ -266,6 +266,7 @@ comptime {
     _ = @import("git_credentials.zig");
     _ = @import("command_runner.zig");
     _ = @import("commands/common.zig");
+    _ = @import("commands/agent.zig");
     _ = @import("live_region.zig");
     _ = @import("modern_provision_display.zig");
 }
