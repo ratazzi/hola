@@ -254,17 +254,18 @@ pub const ProvisionRunner = struct {
         defer self.allocator.free(resource_id);
 
         const task = download_mgr.getTask(resource_id) orelse return;
-        const initial_status = task.status.load(.acquire);
-        if (initial_status == .queued or initial_status == .downloading) {
-            var max_wait_iterations: usize = 3000;
-            while (max_wait_iterations > 0) : (max_wait_iterations -= 1) {
-                const status = task.status.load(.acquire);
-                if (status != .queued and status != .downloading) break;
-
-                try display.update();
-                std.Thread.yield() catch {};
-                global_io.io().sleep(.fromNanoseconds(10 * std.time.ns_per_ms), .awake) catch {};
-            }
+        const io = global_io.io();
+        while (true) {
+            const refresh = if (display.region.live) std.Io.Clock.Timestamp.fromNow(io, .{
+                .clock = .awake,
+                .raw = .fromNanoseconds(modern_display.SPINNER_INTERVAL_NS),
+            }) else null;
+            const result = download_mgr.waitForTask(task, refresh) catch |err| {
+                if (err == error.DownloadCanceled) base.recordProvisionErrorDetail("Download canceled for {s}", .{resource_id});
+                return err;
+            };
+            if (result == .finished) break;
+            try display.update();
         }
 
         if (task.status.load(.acquire) == .failed) {
@@ -275,10 +276,6 @@ pub const ProvisionRunner = struct {
             defer self.allocator.free(msg);
             base.recordProvisionErrorDetailSlice(msg);
             return error.DownloadFailed;
-        }
-        if (task.status.load(.acquire) != .completed) {
-            base.recordProvisionErrorDetail("Download timed out for {s}", .{resource_id});
-            return error.DownloadTimeout;
         }
     }
 

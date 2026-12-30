@@ -125,6 +125,28 @@ pub const Manager = struct {
         return null;
     }
 
+    /// Only the display needs a wakeup deadline. libcurl bounds each active transfer.
+    pub fn waitForTask(
+        self: *Manager,
+        task: *const Task,
+        refresh: ?std.Io.Clock.Timestamp,
+    ) !enum { finished, refresh } {
+        const io = global_io.io();
+        const timeout: std.Io.Timeout = if (refresh) |tick| .{ .deadline = tick } else .none;
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        while (true) {
+            const status = task.status.load(.acquire);
+            if (status == .completed or status == .failed) return .finished;
+            if (self.shutdown) return error.DownloadCanceled;
+
+            self.condition.waitTimeout(io, &self.mutex, timeout) catch |err| switch (err) {
+                error.Timeout => return .refresh,
+                error.Canceled => return err,
+            };
+        }
+    }
+
     /// Start worker pool and process all tasks
     pub fn processAll(self: *Manager) !void {
         if (self.tasks.items.len == 0) {
@@ -134,7 +156,10 @@ pub const Manager = struct {
         // Determine worker count
         const worker_count = @min(self.max_concurrent, self.tasks.items.len);
 
-        // Allocate workers
+        var started: usize = 0;
+        defer for (self.workers[0..started]) |thread| thread.join();
+        errdefer self.cancel();
+        if (worker_count == 0) return error.NoDownloadWorkers;
         self.workers = try self.allocator.alloc(std.Thread, worker_count);
 
         // Spawn workers
@@ -144,11 +169,7 @@ pub const Manager = struct {
                 .manager = self,
             };
             self.workers[i] = try std.Thread.spawn(.{}, workerLoop, .{ctx});
-        }
-
-        // Wait for all workers
-        for (self.workers) |thread| {
-            thread.join();
+            started += 1;
         }
     }
 
@@ -227,10 +248,14 @@ fn workerLoop(ctx: WorkerContext) void {
         }
 
         mgr.next_task_index += 1;
+        mgr.tasks.items[task_index].status.store(.downloading, .release);
         mgr.mutex.unlock(io);
 
         // Process task (without holding lock)
         processTask(mgr, task_index);
+        mgr.mutex.lockUncancelable(io);
+        mgr.condition.broadcast(io);
+        mgr.mutex.unlock(io);
     }
 }
 
@@ -402,4 +427,29 @@ test "Manager atomic counters" {
 
     _ = manager.failed_counter.fetchAdd(1, .acq_rel);
     try testing.expectEqual(@as(usize, 1), manager.failed_counter.load(.acquire));
+}
+
+test "display refresh keeps queued and active downloads pending" {
+    const allocator = testing.allocator;
+    var manager = try Manager.init(allocator, .{});
+    defer manager.deinit();
+    var task = try Task.init(allocator, "id", "url", "name", "tmp", "dest");
+    defer task.deinit(allocator);
+    const expired = std.Io.Clock.Timestamp.now(global_io.io(), .awake);
+    try testing.expectEqual(.refresh, try manager.waitForTask(&task, expired));
+    task.status.store(.downloading, .release);
+    try testing.expectEqual(.refresh, try manager.waitForTask(&task, expired));
+    task.status.store(.completed, .release);
+    try testing.expectEqual(.finished, try manager.waitForTask(&task, expired));
+    try task.setError(allocator, "failed");
+    try testing.expectEqual(.finished, try manager.waitForTask(&task, null));
+}
+
+test "worker startup failure cancels queued downloads" {
+    const allocator = testing.allocator;
+    var manager = try Manager.init(allocator, .{ .max_concurrent = 0 });
+    defer manager.deinit();
+    try manager.addTask(try Task.init(allocator, "id", "url", "name", "tmp", "dest"));
+    try testing.expectError(error.NoDownloadWorkers, manager.processAll());
+    try testing.expectError(error.DownloadCanceled, manager.waitForTask(&manager.tasks.items[0], null));
 }
