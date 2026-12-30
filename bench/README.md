@@ -23,6 +23,7 @@ With fewer than 20 samples the nearest-rank p95 is the slowest sample.
 | `plain`, `live` | Format 10,000 command output lines into memory. Live mode redraws a simulated 100 × 24 terminal after every line. Both exclude terminal I/O. |
 | `register`, `register-subs` | Evaluate Ruby declarations for `execute` resources with `action :nothing` in an open session. The second case adds one delayed subscription per resource. |
 | `resolve-empty`, `resolve-subs` | Resolve subscriptions in the same session. The first case has none. In the second each resource subscribes to the next, wrapping at the end. The probe checks every notification count outside the timer. |
+| `delayed` | Apply one Ruby block that queues each of N delayed targets twice. Check that N remain. Excludes declaration and target execution. |
 | `noop` | Run the CLI against files created by an untimed setup run. Includes script loading, content checks and redirected logs. Each run must report every file up to date. |
 
 The runner uses a
