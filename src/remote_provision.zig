@@ -24,7 +24,7 @@ pub const Options = struct {
     sudo: bool = false,
     script: []const u8,
     phase: ?[]const u8 = null,
-    output_mode: display.OutputMode = .normal,
+    output_mode: display.OutputMode = .pretty,
     params_json: ?[]const u8 = null,
     secrets_json: ?[]const u8 = null,
 };
@@ -183,7 +183,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !void {
         .script_path = try aa.print("./{s}", .{entry}),
         .result_path = result_path,
         .phase = opts.phase,
-        .output_mode = opts.output_mode,
+        .output_mode = @tagName(opts.output_mode),
         .params_json = opts.params_json,
         .secrets_json = opts.secrets_json,
     }, .{})});

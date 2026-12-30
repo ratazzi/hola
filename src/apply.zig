@@ -96,10 +96,10 @@ const AptBootstrap = if (is_linux) struct {
 
     pub fn installPackagesParallel(allocator: std.mem.Allocator, config_root: []const u8) !void {
         // For apt we run installs sequentially: apt first, then mise.
-        var apt_display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+        var apt_display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
         defer apt_display.deinit();
 
-        var mise_display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+        var mise_display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
         defer mise_display.deinit();
 
         // Detect apt (apt-get preferred) at the platform layer so we can extend
@@ -155,7 +155,7 @@ fn runBootstrapPhases(comptime Impl: type, allocator: std.mem.Allocator, opts: A
 
     // Use simple output for apply command (no spinner)
     // provision command will use its own spinner display
-    var display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer display.deinit();
 
     // Print banner with version info using help formatter
@@ -320,10 +320,10 @@ fn installPackagesParallelImpl(allocator: std.mem.Allocator, config_root: []cons
     // Note: Section display is handled in child functions to avoid thread safety issues
 
     // Create separate display instances for each thread to avoid thread safety issues
-    var brew_display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var brew_display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer brew_display.deinit();
 
-    var mise_display = try modern_display.ModernProvisionDisplay.init(allocator, .normal);
+    var mise_display = try modern_display.ModernProvisionDisplay.init(allocator, .plain);
     defer mise_display.deinit();
 
     // Spawn threads for parallel execution

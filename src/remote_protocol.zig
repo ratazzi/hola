@@ -1,9 +1,8 @@
 //! Versioned request carried on SSH stdin; completion is separate from user output.
 const std = @import("std");
 const provision = @import("provision.zig");
-const display = @import("modern_provision_display.zig");
 
-pub const VERSION = 1;
+pub const VERSION = 2;
 pub const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 
 pub const Request = struct {
@@ -11,7 +10,8 @@ pub const Request = struct {
     script_path: []const u8,
     result_path: []const u8,
     phase: ?[]const u8 = null,
-    output_mode: display.OutputMode = .normal,
+    // Validate the mode only after checking the request version.
+    output_mode: []const u8 = "pretty",
     params_json: ?[]const u8 = null,
     secrets_json: ?[]const u8 = null,
 };
