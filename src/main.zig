@@ -170,7 +170,7 @@ fn printMainHelp(unknown: ?[]const u8) !void {
         .{ .command = "run", .description = "Run Rake-inspired project tasks" },
         .{ .command = "node-info", .description = "Display complete node information (like Chef Ohai)" },
         .{ .command = "apply", .description = "Execute full bootstrap sequence" },
-        .{ .command = "agent", .description = "Connect to SSE endpoint and run provision on events" },
+        .{ .command = "agent", .description = "Connect to a WebSocket v2 hub or watch an HTTP script or task list" },
         .{ .command = "help", .description = "Show this help menu" },
     };
     help_formatter.HelpFormatter.printCommandTable(&command_items);

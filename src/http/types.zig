@@ -28,9 +28,9 @@ pub const AuthConfig = struct {
     ssh_public_key: ?[]const u8 = null,
     /// SSH known hosts file path
     ssh_known_hosts: ?[]const u8 = null,
-    /// Username for SFTP
+    /// Username for SFTP, SCP or HTTP Basic
     username: ?[]const u8 = null,
-    /// Password for SFTP
+    /// Password for SFTP, SCP or HTTP Basic
     password: ?[]const u8 = null,
 
     /// AWS Access Key ID for S3

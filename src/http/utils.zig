@@ -44,8 +44,8 @@ pub fn redactPassword(url: []const u8, text: []const u8, buf: []u8) []const u8 {
 const UserinfoPassword = struct { password_start: usize, at_pos: usize };
 
 fn findUserinfoPassword(url: []const u8) ?UserinfoPassword {
-    const scheme_pos = std.mem.indexOf(u8, url, "://") orelse return null;
-    const auth_start = scheme_pos + 3;
+    // Scheme-relative references ("//user:password@host") carry userinfo too.
+    const auth_start = if (std.mem.startsWith(u8, url, "//")) 2 else (std.mem.indexOf(u8, url, "://") orelse return null) + 3;
     const path_start = std.mem.indexOfScalarPos(u8, url, auth_start, '/') orelse url.len;
     const at_rel = std.mem.indexOfScalar(u8, url[auth_start..path_start], '@') orelse return null;
     const at_pos = auth_start + at_rel;
@@ -73,6 +73,14 @@ test "maskUrlPassword masks password with ample buffer" {
         "https://user:***@example.com/path",
         maskUrlPassword("https://user:secret@example.com/path", &buf),
     );
+}
+
+test "scheme-relative references are masked" {
+    var buf: [128]u8 = undefined;
+    const url = "//user:secret@example.com/a.rb?next=https://other.test/";
+    try std.testing.expectEqualStrings("//user:***@example.com/a.rb?next=https://other.test/", maskUrlPassword(url, &buf));
+    try std.testing.expectEqualStrings("bad ***", redactPassword(url, "bad secret", &buf));
+    try std.testing.expectEqualStrings("/a.rb", maskUrlPassword("/a.rb", &buf));
 }
 
 test "maskUrlPassword leaves a URL without userinfo unchanged" {

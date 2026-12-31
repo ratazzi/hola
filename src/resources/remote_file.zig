@@ -48,8 +48,8 @@ pub const Resource = struct {
     force_unlink: bool = false, // Delete destination before placing downloaded file
 
     // Authentication (Chef-compatible parameters)
-    remote_user: ?[]const u8 = null, // Username for SFTP authentication
-    remote_password: ?[]const u8 = null, // Password for SFTP authentication
+    remote_user: ?[]const u8 = null, // Username for SFTP, SCP or HTTP Basic authentication
+    remote_password: ?[]const u8 = null, // Password for SFTP, SCP or HTTP Basic authentication
     remote_domain: ?[]const u8 = null, // Domain for Windows authentication (reserved, not used)
 
     // Hola-specific: SSH key authentication for SFTP
@@ -236,6 +236,7 @@ pub const Resource = struct {
             // Use AsyncExecutor to avoid blocking the main thread
             const DownloadContext = struct {
                 resource: Resource,
+                origin: ?http.Origin,
                 allocator: std.mem.Allocator,
                 previous_etag: ?[]const u8,
                 previous_last_modified: ?[]const u8,
@@ -244,6 +245,7 @@ pub const Resource = struct {
             var error_detail = RemoteFileErrorDetail{};
             const download_ctx = DownloadContext{
                 .resource = self,
+                .origin = if (http.download.Manager.getCurrent()) |manager| manager.client.config.origin else null,
                 .allocator = allocator,
                 .previous_etag = previous_etag,
                 .previous_last_modified = previous_last_modified,
@@ -251,7 +253,7 @@ pub const Resource = struct {
             };
             const downloadAsync = struct {
                 fn run(ctx: DownloadContext) !DownloadOutcome {
-                    return ctx.resource.downloadDirect(ctx.allocator, ctx.previous_etag, ctx.previous_last_modified) catch |err| {
+                    return ctx.resource.downloadDirect(ctx.allocator, ctx.origin, ctx.previous_etag, ctx.previous_last_modified) catch |err| {
                         ctx.resource.copyRemoteFileFailure(ctx.error_detail, "download", err);
                         return err;
                     };
@@ -267,13 +269,9 @@ pub const Resource = struct {
             if (!outcome.downloaded and !local_exists) {
                 logger.debug("Server returned not_modified but local file doesn't exist, retrying without conditions", .{});
                 error_detail.clear();
-                const retry_ctx = DownloadContext{
-                    .resource = self,
-                    .allocator = allocator,
-                    .previous_etag = null,
-                    .previous_last_modified = null,
-                    .error_detail = &error_detail,
-                };
+                var retry_ctx = download_ctx;
+                retry_ctx.previous_etag = null;
+                retry_ctx.previous_last_modified = null;
                 const retry = AsyncExecutor.executeWithContext(DownloadContext, DownloadOutcome, retry_ctx, downloadAsync) catch |err| {
                     self.recordRemoteFileFailure("download retry", err, error_detail.get());
                     return err;
@@ -418,7 +416,11 @@ pub const Resource = struct {
         return true;
     }
 
-    fn downloadDirect(self: Resource, allocator: std.mem.Allocator, previous_etag: ?[]const u8, previous_last_modified: ?[]const u8) !DownloadOutcome {
+    pub fn hasAuth(self: Resource) bool {
+        return self.remote_user != null or self.ssh_private_key != null or self.aws_access_key_id != null;
+    }
+
+    fn downloadDirect(self: Resource, allocator: std.mem.Allocator, origin: ?http.Origin, previous_etag: ?[]const u8, previous_last_modified: ?[]const u8) !DownloadOutcome {
         const io = global_io.io();
         const temp_path = try allocator.print("{s}.tmp", .{self.path});
         defer allocator.free(temp_path);
@@ -439,7 +441,7 @@ pub const Resource = struct {
 
         // Build authentication config from resource parameters
         var auth_config: ?http.types.AuthConfig = null;
-        if (self.remote_user != null or self.ssh_private_key != null or self.aws_access_key_id != null) {
+        if (self.hasAuth()) {
             auth_config = http.types.AuthConfig{
                 .username = self.remote_user,
                 .password = self.remote_password,
@@ -454,6 +456,7 @@ pub const Resource = struct {
         }
 
         const download_result = try http.downloadFile(allocator, self.source, temp_path, .{
+            .origin = origin,
             .headers = headers_map,
             .if_none_match = if (self.use_etag) previous_etag else null,
             .if_modified_since = if (self.use_last_modified) previous_last_modified else null,

@@ -477,42 +477,97 @@ The isolated SSH integration suite can be run with OpenSSH installed:
 bash test/remote_provision.bash /absolute/path/to/hola
 ```
 
-## Agent task recovery
+## Agent
 
-Give each one-off operation a unique, non-empty string `task_id` to enable
-recovery. Reuse it for redelivery. Use a new value for an intentional rerun.
-Omit `task_id` for recurring tasks. A fixed `id` such as `file:deploy` is a
-label and the script runs on every delivery. Both `watch` and
-WebSocket modes use the exact endpoint URL and node name to scope IDs. Changing
-either, including credentials in the URL, starts a separate history. Only one
-agent may use a scope at a time.
+### HTTP Watch
 
-For systemd services without `HOME`, set `XDG_STATE_HOME` to a persistent
-directory writable by the service user. If both variables are unset, the agent
-continues polling or streaming but skips tasks with `task_id` because it cannot
-record execution. An inaccessible configured state directory stops startup.
+Serve one Ruby file on any HTTP server. The agent fetches and executes it on
+every poll, even when the content is unchanged. The default interval is 10 seconds.
 
-The agent records the ID before running the script. If it stops before saving a
-result, a duplicate logs `outcome unknown` and skips execution. Check the node
-before issuing another operation. Successful and failed results are saved before
-the first POST. The agent scans for pending callbacks at startup and again 30
-seconds after each scan finishes, one delivery per event-loop turn. Long tasks
-and polling intervals can delay replay.
+```sh
+hola agent --mode watch --interval 60 https://config.example.com/setup.rb
+```
 
-For tasks with `task_id`, use a direct callback URL. HTTP 2xx acknowledges the
-result. Network errors, HTTP 408, 429 and 5xx leave it in `pending/` for replay.
-Other responses, including 401, 403, 404 and 410, move it to `failed/` and stop
-replay. Expired signed URLs require a fresh URL from the hub. The hub should
-store `Idempotency-Key` with the result in one
-transaction, apply each result once, and return 2xx for duplicates. A lost
-response can cause the same POST to arrive again.
+The URL path selects the format. A `.rb` path, including `/setup.rb?ref=main`,
+runs the response body directly. Other paths accept a JSON object or an array
+of tasks. No callback or Hub is required. Set `--callback /results` to receive
+results for either format. A JSON task can override the default callback.
+
+Watch keeps no state. It runs every task on every poll, so scripts must be safe to
+repeat. It tries a callback up to three times, then drops that result. Use
+WebSocket v2 for one-off operations.
+
+```json
+[{"url":"setup.rb"}, {"url":"/deploy.rb","phase":"deploy","callback":"/results"}]
+```
+
+### Shared authentication
+
+Use HTTP Basic credentials in the endpoint URL or provide `--client-cert` and
+`--client-key` for mutual TLS. Use HTTPS or WSS for credentials. Set
+`SSL_CERT_FILE` to a CA bundle for a private CA. Script and callback references
+resolve against the endpoint. A `remote_file` source can use a root-relative
+path such as `/files/app.conf`. The agent reuses credentials only for the same
+host, effective port and transport security. WSS maps to HTTPS and WS to HTTP.
+An `Authorization` header, credentials in `source`, or `remote_user` with
+`remote_password` on a `remote_file` replace the agent's Basic credentials. The
+client certificate is still presented to the same origin.
+Use direct URLs for mTLS requests because Hola disables automatic redirects when
+presenting a client certificate.
+
+`hola provision https://...` follows the same rules with the script URL as the
+endpoint: same-origin `remote_file` sources and data bag URLs reuse its credentials,
+and other origins receive neither Basic credentials nor the client certificate.
+With a local script, `--client-cert` applies to the data bag URLs.
+
+### WebSocket v2 (default)
+
+```sh
+hola agent --client-cert /etc/hola/client.crt --client-key /etc/hola/client.key wss://hub.example.com/connect
+```
+
+The agent uses v2 when the Hub echoes `X-Hola-Protocol: 2` in the upgrade
+response, and v1 otherwise. It checks again on every connection, so upgrading the
+Hub needs no agent change. With v2 all results use the socket and `--callback` is
+unused. The agent sends any unacknowledged `done` messages before
+`{"type":"hello","running":null}`. Wait for `hello` before dispatching work.
+
+```json
+{"type":"run","id":"release-42:deploy:1","script":"/scripts/deploy.rb","phase":"deploy"}
+```
+
+Use a unique `id` per execution attempt. `phase`, `params`, `secrets` and a UTC
+`deadline` for starting the task are optional. The agent runs one script at a
+time. It returns `done` with the same `id`, `ok` and available error or resource
+details. Each message fits within 512 KiB. The Hub should save results once per
+ID and send `{"type":"ack","id":"release-42:deploy:1"}` even for duplicates.
+While servicing the socket the agent reconnects after 20 seconds without an ACK.
+It sends text `ping` every 30 seconds when idle and expects `pong` within the
+90-second idle window. Script execution pauses socket processing.
+
+The agent writes `OutcomeUnknown` before running a script and atomically replaces
+it with the result before sending. After an interruption, inspect the node before
+issuing a fresh ID. A duplicate `run` replays the result. After ACK, the agent
+keeps the most recent 32 full replies in memory and a compact result per ID on
+disk. v2 requires `XDG_STATE_HOME` or `HOME`. If both are unset the agent
+connects with v1.
+
+With a v1 Hub the agent runs every `task` or `snapshot-task` message, posts the
+result to its HTTP callback and provides no recovery. Pass `--ws-heartbeat` only
+if that Hub replies `pong` to a text `ping`.
+
+### WebSocket v2 state
+
+The agent scopes IDs by endpoint URL and node name. Changing either, including
+credentials in the URL, starts a separate history. Only one WebSocket agent may
+use a scope at a time. An inaccessible state directory stops startup. For systemd
+services without `HOME`, set `XDG_STATE_HOME` to a persistent directory writable
+by the service user.
 
 Keep `$XDG_STATE_HOME/hola/agent` (default `~/.local/state/hola/agent`) private
-and persistent. Pending and archived files contain the callback URL and JSON result
-in plaintext, including any credentials in the URL and any sensitive script
-output. The agent omits the task's top-level `secrets`, `url` and `callback`
-from the JSON body. After acknowledgement it removes the pending file and keeps
-a small marker per ID indefinitely. Removing markers allows old tasks to run again.
+and persistent. Unacknowledged results are stored in plaintext, including any
+sensitive script output. The agent keeps a compact result per ID indefinitely.
+Removing one allows that ID to run again.
 
 ## Performance
 
