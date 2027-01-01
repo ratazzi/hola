@@ -24,6 +24,9 @@ const output_channel = @import("output_channel.zig");
 const glob = @import("glob.zig");
 
 pub const Options = struct {
+    origin: ?http.Origin = null,
+    /// Receives the partial result when a resource fails. The caller must deinit it.
+    failure: ?*?ProvisionResult = null,
     script_path: []const u8,
     output_mode: modern_display.OutputMode = .pretty,
     phase: ?[]const u8 = null,
@@ -70,6 +73,13 @@ fn freeResourceResults(allocator: std.mem.Allocator, results: *std.ArrayList(Res
     }
     results.deinit(allocator);
     results.* = .empty;
+}
+
+fn joinCommandOutput(allocator: std.mem.Allocator, stdout: ?[]const u8, stderr: ?[]const u8) !?[]u8 {
+    const out = stdout orelse "";
+    const err = stderr orelse "";
+    if (out.len == 0 and err.len == 0) return null;
+    return try std.mem.join(allocator, if (out.len > 0 and err.len > 0) "\n" else "", &.{ out, err });
 }
 
 pub const SessionOptions = struct {
@@ -300,6 +310,7 @@ pub const ProvisionRunner = struct {
             });
             try display.update();
             try self.recordResult(res.id, res.phase, .{
+                .action = resource.getActionName(),
                 .error_name = @errorName(err),
                 .error_message = detail_msg,
             });
@@ -342,9 +353,13 @@ pub const ProvisionRunner = struct {
                 .backtrace = base.getProvisionErrorTrace(),
             });
             try display.update();
+            const output = if (diagnostic) |value| try joinCommandOutput(self.allocator, value.stdout, value.stderr) else null;
+            defer if (output) |value| self.allocator.free(value);
             try self.recordResult(res.id, res.phase, .{
+                .action = resource.getActionName(),
                 .error_name = @errorName(err),
                 .error_message = detail_msg,
+                .output = output,
             });
 
             if (res.resource.shouldIgnoreFailure()) {
@@ -1579,7 +1594,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
     // Initialize download manager with the specified output mode
     const download_config = http.download.Manager.Config{
         .max_concurrent = 5,
-        .http_config = .{},
+        .http_config = .{ .origin = opts.origin },
     };
     var download_mgr = try http.download.Manager.init(allocator, download_config);
     defer download_mgr.deinit();
@@ -1602,6 +1617,9 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
             if (remote_res.action != .create) {
                 continue;
             }
+
+            // Queued downloads carry no credentials; these are fetched when executed.
+            if (remote_res.hasAuth()) continue;
 
             // Skip conditional downloads; they are fetched on-demand to honor conditional requests
             if (remote_res.use_etag or remote_res.use_last_modified) {
@@ -1700,6 +1718,7 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
     convergeAll(runner, opts.phase) catch |err| {
         display.markRunFailed();
         try display.showSummary("Provisioning");
+        if (opts.failure) |failure| failure.* = takeRunResult(runner, &display);
         return err;
     };
 
@@ -1721,7 +1740,10 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) !ProvisionResult {
     // Show execution summary with duration
     try display.showSummary("Provisioning");
 
-    // Compute duration
+    return takeRunResult(runner, &display);
+}
+
+fn takeRunResult(runner: *ProvisionRunner, display: *const modern_display.ModernProvisionDisplay) ProvisionResult {
     const end_time: i128 = std.Io.Timestamp.now(global_io.io(), .awake).toNanoseconds();
     const elapsed_ms = @divTrunc(end_time - runner.start_time, std.time.ns_per_ms);
 

@@ -1,4 +1,6 @@
 const std = @import("std");
+const curl = @import("../curl.zig");
+const common = @import("common.zig");
 const State = @import("agent_state.zig");
 const clap = @import("clap");
 const http = @import("../http.zig");
@@ -11,12 +13,12 @@ const global_io = @import("../global_io.zig");
 const params = clap.parseParamsComptime(
     \\-h, --help                 Show help for agent
     \\-n, --node-name <NAME>     Node name (default: hostname)
-    \\-m, --mode <MODE>          Mode: ws (default) or watch
+    \\-m, --mode <MODE>          Mode: ws (default, alias: sse) or watch
     \\-i, --interval <SECONDS>   Watch polling interval in seconds (default: 10)
     \\-c, --callback <URL>       Default callback URL (overridden by event)
     \\    --client-cert <PATH>   Client certificate for mTLS
     \\    --client-key <PATH>    Client private key for mTLS
-    \\    --ws-heartbeat         Enable app-level heartbeat (30s ping / 90s idle teardown; hub must auto-reply "pong")
+    \\    --ws-heartbeat         Enable heartbeats with a v1 hub (always on with v2)
     \\<endpoint>                  Endpoint URL
     \\
 );
@@ -29,31 +31,6 @@ const parsers = .{
     .PATH = clap.parsers.string,
     .SECONDS = clap.parsers.int(u32, 10),
 };
-
-const TlsClientAuth = struct {
-    cert: ?[]const u8 = null,
-    key: ?[]const u8 = null,
-};
-
-fn effectivePort(uri: std.Uri) u16 {
-    if (uri.port) |p| return p;
-    if (std.mem.eql(u8, uri.scheme, "https") or std.mem.eql(u8, uri.scheme, "wss")) return 443;
-    if (std.mem.eql(u8, uri.scheme, "http") or std.mem.eql(u8, uri.scheme, "ws")) return 80;
-    return 0;
-}
-
-fn originMatches(url_a: []const u8, url_b: []const u8) bool {
-    const uri_a = std.Uri.parse(url_a) catch return false;
-    const uri_b = std.Uri.parse(url_b) catch return false;
-    const host_a = if (uri_a.host) |h| h.percent_encoded else return false;
-    const host_b = if (uri_b.host) |h| h.percent_encoded else return false;
-    if (!std.mem.eql(u8, host_a, host_b)) return false;
-    if (effectivePort(uri_a) != effectivePort(uri_b)) return false;
-    // Treat https/wss and http/ws as equivalent scheme pairs
-    const secure_a = std.mem.eql(u8, uri_a.scheme, "https") or std.mem.eql(u8, uri_a.scheme, "wss");
-    const secure_b = std.mem.eql(u8, uri_b.scheme, "https") or std.mem.eql(u8, uri_b.scheme, "wss");
-    return secure_a == secure_b;
-}
 
 const INITIAL_BACKOFF_MS: u64 = 1000;
 const MAX_BACKOFF_MS: u64 = 30_000;
@@ -69,15 +46,17 @@ const WS_RECV_CHUNK_SIZE: usize = 4096;
 const WS_MAX_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 const DEFAULT_WATCH_INTERVAL: u32 = 10;
 const AGENT_CALLBACK_TIMEOUT_S: u32 = 60;
-const REPLAY_INTERVAL_S = 30;
-const REPLAY_TIMEOUT_S = 10;
 const AGENT_POLL_TIMEOUT_S: u32 = 60;
 
 // -- Shared task handling --
 
 /// Parse ISO 8601 UTC timestamp (e.g. "2026-03-11T12:00:00Z") to epoch seconds.
 fn parseIso8601(s: []const u8) !i64 {
-    if (s.len < 20) return error.InvalidFormat;
+    if (s.len < 20 or std.ascii.toUpper(s[s.len - 1]) != 'Z') return error.InvalidFormat;
+    if (s.len > 20) {
+        if (s[19] != '.' or s.len < 22) return error.InvalidFormat;
+        for (s[20 .. s.len - 1]) |c| if (!std.ascii.isDigit(c)) return error.InvalidFormat;
+    }
     if (s[4] != '-' or s[7] != '-' or (s[10] != 'T' and s[10] != 't') or s[13] != ':' or s[16] != ':')
         return error.InvalidFormat;
 
@@ -88,7 +67,7 @@ fn parseIso8601(s: []const u8) !i64 {
     const min = std.fmt.parseInt(u8, s[14..16], 10) catch return error.InvalidFormat;
     const sec = std.fmt.parseInt(u8, s[17..19], 10) catch return error.InvalidFormat;
 
-    if (month < 1 or month > 12 or day < 1 or day > 31) return error.InvalidFormat;
+    if (year < 1970 or month < 1 or month > 12 or day < 1 or day > 31) return error.InvalidFormat;
     if (hour > 23 or min > 59 or sec > 59) return error.InvalidFormat;
 
     // Days from year 1970 to start of given year
@@ -101,6 +80,7 @@ fn parseIso8601(s: []const u8) !i64 {
     // Days from start of year to start of given month
     const month_days = [_]u8{ 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
     const leap: bool = @mod(year, 4) == 0 and (@mod(year, 100) != 0 or @mod(year, 400) == 0);
+    if (day > month_days[month - 1] + @as(u8, @intFromBool(leap and month == 2))) return error.InvalidFormat;
     var m: u8 = 1;
     while (m < month) : (m += 1) {
         days += month_days[m - 1];
@@ -113,200 +93,202 @@ fn parseIso8601(s: []const u8) !i64 {
 
 const Agent = struct {
     allocator: std.mem.Allocator,
-    endpoint: []const u8,
+    origin: http.Origin,
     node_name: []const u8,
     default_callback: ?[]const u8,
-    tls_auth: TlsClientAuth,
+    /// WebSocket v2 only. Null in watch mode or without a state directory.
     state: ?State,
-    next_retry: ?i64 = null,
-    scan: ?std.Io.Dir.Iterator = null,
-
-    fn retryPending(self: *Agent) void {
-        const state = self.state orelse return;
-        const io = global_io.io();
-        const now = std.Io.Timestamp.now(io, .awake).toSeconds();
-        if (self.next_retry) |next| if (now < next) return;
-        if (self.scan == null) self.scan = state.pending.iterate();
-        // Limit each event-loop turn to one replay so an offline hub cannot block the whole queue.
-        while (true) {
-            const entry = self.scan.?.next(io) catch |err| {
-                std.debug.print("[agent] callback scan failed: {}\n", .{err});
-                break;
-            } orelse break;
-            if (entry.kind != .file or entry.name.len != @sizeOf(State.Key)) continue;
-            const key = entry.name[0..@sizeOf(State.Key)].*;
-            const saved = state.load(self.allocator, key) catch |err| {
-                std.debug.print("[agent] cannot read callback {s}: {}\n", .{ key, err });
-                continue;
-            };
-            defer saved.deinit();
-            self.deliver(saved.value, key, .replay);
-            return;
-        }
-        self.scan = null;
-        self.next_retry = now + REPLAY_INTERVAL_S;
-    }
-
-    fn deliver(self: *Agent, callback: State.Callback, key: ?State.Key, attempt: Attempt) void {
-        const status = postCallback(self, callback, key, attempt) orelse return;
-        const k = key orelse return;
-        const state = self.state.?;
-        switch (callbackDisposition(status)) {
-            .retry => {},
-            .acknowledge => state.acknowledge(k) catch |err| {
-                std.debug.print("[agent] cannot remove acknowledged callback: {}\n", .{err});
-            },
-            .archive => {
-                state.archive(k) catch |err| {
-                    std.debug.print("[agent] cannot archive callback {s}: {}\n", .{ k, err });
-                    return;
-                };
-                std.debug.print("[agent] HTTP {d}, stopped retrying callback, saved to failed/{s}\n", .{ status, k });
-            },
-        }
-    }
+    v1_heartbeat: bool = false,
 };
 
-fn taskId(obj: std.json.ObjectMap) ?[]const u8 {
-    const v = obj.get("task_id") orelse return null;
-    return if (v == .string and v.string.len != 0) v.string else null;
-}
-
 fn handleTaskJson(agent: *Agent, data: []const u8) void {
-    const allocator = agent.allocator;
-    const tls_auth = agent.tls_auth;
-    // Start each task with a clean provision-error-detail buffer so a previous
-    // task's friendly error message can't leak into this task's failure callback.
-    base_resource.clearProvisionErrorDetail();
-
-    const parsed = std.json.parseFromSlice(std.json.Value, allocator, data, .{}) catch |err| {
+    const parsed = std.json.parseFromSlice(std.json.Value, agent.allocator, data, .{}) catch |err| {
         std.debug.print("[agent] failed to parse task: {}\n", .{err});
         return;
     };
     defer parsed.deinit();
-
-    if (parsed.value != .object) {
-        std.debug.print("[agent] task is not a JSON object\n", .{});
-        return;
-    }
+    if (parsed.value != .object) return;
     const obj = parsed.value.object;
-
-    // Check expiration
-    if (obj.get("expires_at")) |ea| {
-        if (ea == .string) {
-            const now = std.Io.Timestamp.now(global_io.io(), .real).toSeconds();
-            const expires = parseIso8601(ea.string) catch |err| {
-                std.debug.print("[agent] invalid expires_at: {s} ({})\n", .{ ea.string, err });
-                return;
-            };
-            if (now > expires) {
-                std.debug.print("[agent] task expired (expires_at={s}), skipping\n", .{ea.string});
-                return;
-            }
-        }
-    }
-
-    const url_val = obj.get("url") orelse {
-        std.debug.print("[agent] task missing 'url' field\n", .{});
+    checkDeadline(obj, "expires_at") catch |err| {
+        std.debug.print("[agent] skipping task: {}\n", .{err});
         return;
     };
-    if (url_val != .string) {
-        std.debug.print("[agent] 'url' field is not a string\n", .{});
+    const url = getStringField(obj, "url") orelse {
+        std.debug.print("[agent] task missing script URL\n", .{});
         return;
-    }
-    const url = url_val.string;
+    };
+    const callback = getStringField(obj, "callback") orelse agent.default_callback;
+    runTaskWithCallback(agent, data, obj, url, null, callback);
+}
 
-    const callback_url = blk: {
-        if (obj.get("callback")) |v| {
-            if (v == .string) break :blk @as(?[]const u8, v.string);
-        }
-        break :blk agent.default_callback;
+fn runTaskWithCallback(agent: *Agent, data: []const u8, obj: std.json.ObjectMap, url: []const u8, body: ?[]const u8, callback: ?[]const u8) void {
+    const allocator = agent.allocator;
+    base_resource.clearProvisionErrorDetail();
+    var failure: ?provision.ProvisionResult = null;
+    defer if (failure) |*partial| partial.deinit(allocator);
+    var result = executeScript(agent, obj, url, body, &failure) catch |err| {
+        if (callback) |cb| sendCallback(agent, cb, data, "error", @errorName(err), base_resource.getProvisionErrorDetail(), if (failure) |*partial| partial else null);
+        return;
     };
+    defer result.deinit(allocator);
+    if (callback) |cb| sendCallback(agent, cb, data, "ok", null, null, &result);
+}
 
-    const task_id = taskId(obj);
-    const key = if (task_id) |id| blk: {
-        const state = agent.state orelse {
-            std.debug.print("[agent] skipping task_id={s}, set XDG_STATE_HOME to enable recovery\n", .{id});
-            return;
-        };
-        break :blk state.claim(id) catch |err| {
-            std.debug.print("[agent] cannot record task, skipping: {}\n", .{err});
-            return;
-        } orelse return;
-    } else null;
-    defer if (callback_url == null) {
-        if (key) |k| agent.state.?.complete(k) catch |err| {
-            std.debug.print("[agent] cannot mark task complete: {}\n", .{err});
-        };
-    };
-    const action_name = blk: {
-        if (obj.get("action")) |v| {
-            if (v == .string) break :blk v.string;
-        }
-        break :blk "unknown";
-    };
-    const phase: ?[]const u8 = blk: {
-        if (obj.get("phase")) |value| {
-            if (value != .string or value.string.len == 0) {
-                const detail = "'phase' field must be a non-empty string";
-                std.debug.print("[agent] {s}\n", .{detail});
-                if (callback_url) |cb| {
-                    sendCallback(agent, key, cb, data, "error", "InvalidPhase", detail, null);
-                }
-                return;
-            }
-            break :blk value.string;
-        }
-        break :blk null;
-    };
-    // Extract params field as JSON string for data_bag injection
-    const params_json: ?[]const u8 = blk: {
-        if (obj.get("params")) |v| {
-            if (v == .object) {
-                const json_str = allocator.print("{f}", .{std.json.fmt(v, .{})}) catch break :blk null;
-                break :blk json_str;
-            }
-        }
-        break :blk null;
-    };
-    defer if (params_json) |p| allocator.free(p);
+fn checkDeadline(obj: std.json.ObjectMap, field: []const u8) !void {
+    const value = obj.get(field) orelse return;
+    if (value == .null) return;
+    if (value != .string) return error.InvalidDeadline;
+    const deadline = parseIso8601(value.string) catch return error.InvalidDeadline;
+    if (std.Io.Timestamp.now(global_io.io(), .real).toSeconds() >= deadline) return error.TaskExpired;
+}
 
-    // Extract secrets field as JSON string for secrets_bag injection
-    const secrets_json: ?[]const u8 = blk: {
-        if (obj.get("secrets")) |v| {
-            if (v == .object) {
-                const json_str = allocator.print("{f}", .{std.json.fmt(v, .{})}) catch break :blk null;
-                break :blk json_str;
-            }
-        }
-        break :blk null;
-    };
-    defer if (secrets_json) |s| allocator.free(s);
+fn bag(allocator: std.mem.Allocator, obj: std.json.ObjectMap, name: []const u8) !?[]u8 {
+    const value = obj.get(name) orelse return null;
+    if (value == .null) return null;
+    if (value != .object) return error.InvalidTask;
+    return try allocator.print("{f}", .{std.json.fmt(value, .{})});
+}
 
+/// Log the start and outcome of a task in every mode.
+fn executeScript(agent: *Agent, obj: std.json.ObjectMap, reference: []const u8, body: ?[]const u8, failure: *?provision.ProvisionResult) !provision.ProvisionResult {
+    const id = getStringField(obj, "id") orelse "none";
     var url_buf: [512]u8 = undefined;
-    const display_url = http.maskUrlPassword(url, &url_buf);
-    const label = obj.get("id");
-    const display_id = task_id orelse if (label != null and label.? == .string) label.?.string else "unknown";
-    std.debug.print("[agent] task={s} action={s} provisioning: {s}\n", .{ display_id, action_name, display_url });
-
-    // Only pass mTLS credentials if script URL matches agent endpoint origin
-    const use_tls_for_download = originMatches(url, agent.endpoint);
-    var prov_result = provision_cmd.runScript(allocator, url, .pretty, params_json, secrets_json, .{
-        .cert = if (use_tls_for_download) tls_auth.cert else null,
-        .key = if (use_tls_for_download) tls_auth.key else null,
-    }, phase) catch |err| {
-        std.debug.print("[agent] provision failed: {}\n", .{err});
-        if (callback_url) |cb| {
-            sendCallback(agent, key, cb, data, "error", @errorName(err), base_resource.getProvisionErrorDetail(), null);
-        }
-        return;
+    std.debug.print("[agent] task={s} action={s} phase={s} running {s}\n", .{
+        id,
+        getStringField(obj, "action") orelse "none",
+        getStringField(obj, "phase") orelse "all",
+        http.maskUrlPassword(reference, &url_buf),
+    });
+    const result = fetchAndRun(agent, obj, reference, body, failure) catch |err| {
+        std.debug.print("[agent] task={s} failed: {s}: {s}\n", .{ id, @errorName(err), base_resource.getProvisionErrorDetail() orelse "no details" });
+        return err;
     };
-    defer prov_result.deinit(allocator);
+    std.debug.print("[agent] task={s} ok: {d} updated, {d} skipped, {d} failed in {d}ms\n", .{ id, result.updated_count, result.skipped_count, result.failed_count, result.duration_ms });
+    return result;
+}
 
-    std.debug.print("[agent] provision complete\n", .{});
-    if (callback_url) |cb| {
-        sendCallback(agent, key, cb, data, "ok", null, null, &prov_result);
+fn fetchAndRun(agent: *Agent, obj: std.json.ObjectMap, reference: []const u8, body: ?[]const u8, failure: *?provision.ProvisionResult) !provision.ProvisionResult {
+    const allocator = agent.allocator;
+    const phase = getStringField(obj, "phase");
+    if (obj.contains("phase") and (phase == null or phase.?.len == 0)) return error.InvalidPhase;
+    const data = try bag(allocator, obj, "params");
+    defer if (data) |json| allocator.free(json);
+    const secrets = try bag(allocator, obj, "secrets");
+    defer if (secrets) |json| allocator.free(json);
+    const opts = provision.Options{ .script_path = reference, .phase = phase, .params_json = data, .secrets_json = secrets, .origin = agent.origin, .failure = failure };
+    if (body) |bytes| return provision_cmd.runDownloaded(allocator, bytes, opts);
+    const url = try agent.origin.resolve(allocator, reference);
+    defer allocator.free(url);
+    const script = try common.fetch(allocator, agent.origin, url);
+    defer allocator.free(script);
+    return provision_cmd.runDownloaded(allocator, script, opts);
+}
+
+/// Cut `s` to at most `max` bytes without splitting a UTF-8 sequence.
+fn truncateUtf8(s: []const u8, max: usize) []const u8 {
+    if (s.len <= max) return s;
+    var end = max;
+    while (end > 0 and (s[end] & 0xC0) == 0x80) end -= 1;
+    return s[0..end];
+}
+
+/// JSON string value for text from commands or files. std.json writes invalid
+/// UTF-8 as an array of bytes, so replace bad sequences with U+FFFD.
+fn textValue(aa: std.mem.Allocator, s: []const u8) !std.json.Value {
+    if (std.unicode.utf8ValidateSlice(s)) return .{ .string = s };
+    return .{ .string = try aa.print("{f}", .{std.unicode.fmtUtf8(s)}) };
+}
+
+fn getStringField(obj: std.json.ObjectMap, name: []const u8) ?[]const u8 {
+    const v = obj.get(name) orelse return null;
+    return if (v == .string) v.string else null;
+}
+
+/// Build a `done` frame no larger than MAX_DONE_FRAME_SIZE when possible,
+/// shrinking per-resource output until it fits (JSON escaping can make the
+/// serialized output much larger than the raw bytes).
+fn buildDoneFrame(allocator: std.mem.Allocator, task_id: []const u8, action: []const u8, ok: bool, err_msg: ?[]const u8, err_detail: ?[]const u8, prov_result: ?*const provision.ProvisionResult) ![]u8 {
+    for (DONE_OUTPUT_CAPS) |cap| {
+        const frame = try buildDoneFrameCapped(allocator, task_id, action, ok, err_msg, err_detail, prov_result, cap);
+        if (frame.len <= MAX_DONE_FRAME_SIZE) return frame;
+        allocator.free(frame);
     }
+    return allocator.print("{f}", .{std.json.fmt(.{ .type = "done", .id = task_id, .ok = ok, .@"error" = err_msg, .truncated = true }, .{})});
+}
+
+fn buildDoneFrameCapped(allocator: std.mem.Allocator, task_id: []const u8, action: []const u8, ok: bool, err_msg: ?[]const u8, err_detail: ?[]const u8, prov_result: ?*const provision.ProvisionResult, output_cap: usize) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    var obj: std.json.ObjectMap = .empty;
+    try obj.put(aa, "type", .{ .string = "done" });
+    try obj.put(aa, "id", .{ .string = task_id });
+    try obj.put(aa, "action", .{ .string = action });
+    try obj.put(aa, "ok", .{ .bool = ok });
+    if (err_msg) |msg| try obj.put(aa, "error", .{ .string = msg });
+    if (err_detail) |detail| try obj.put(aa, "error_detail", try textValue(aa, detail));
+
+    if (prov_result) |pr| {
+        var summary: std.json.ObjectMap = .empty;
+        try putSummary(aa, &summary, pr);
+        try obj.put(aa, "summary", .{ .object = summary });
+        try obj.put(aa, "resources", .{ .array = try resourcesJson(aa, pr, output_cap) });
+    }
+
+    if (try nodeJson(aa)) |node| try obj.put(aa, "node", node);
+
+    const body = try aa.print("{f}", .{std.json.fmt(std.json.Value{ .object = obj }, .{})});
+    return try allocator.dupe(u8, body);
+}
+
+fn putSummary(aa: std.mem.Allocator, target: *std.json.ObjectMap, pr: *const provision.ProvisionResult) !void {
+    try target.put(aa, "executed", .{ .integer = @intCast(pr.executed_count) });
+    try target.put(aa, "updated", .{ .integer = @intCast(pr.updated_count) });
+    try target.put(aa, "skipped", .{ .integer = @intCast(pr.skipped_count) });
+    try target.put(aa, "failed", .{ .integer = @intCast(pr.failed_count) });
+    try target.put(aa, "duration_ms", .{ .integer = pr.duration_ms });
+}
+
+/// Per-resource results; `max_output` caps each resource's output.
+fn resourcesJson(aa: std.mem.Allocator, pr: *const provision.ProvisionResult, max_output: ?usize) !std.json.Array {
+    var resources_arr = std.json.Array.init(aa);
+    for (pr.resource_results.items) |rr| {
+        var res_obj: std.json.ObjectMap = .empty;
+        try res_obj.put(aa, "type", .{ .string = rr.type_name });
+        try res_obj.put(aa, "name", try textValue(aa, rr.name));
+        if (rr.phase) |phase_name| {
+            try res_obj.put(aa, "phase", try textValue(aa, phase_name));
+        }
+        try res_obj.put(aa, "action", .{ .string = rr.action });
+        try res_obj.put(aa, "updated", .{ .bool = rr.was_updated });
+        if (rr.skipped) {
+            try res_obj.put(aa, "skipped", .{ .bool = true });
+        }
+        if (rr.skip_reason) |sr| {
+            try res_obj.put(aa, "skip_reason", try textValue(aa, sr));
+        }
+        if (rr.error_name) |en| {
+            try res_obj.put(aa, "error", .{ .string = en });
+        }
+        if (rr.error_message) |em| {
+            try res_obj.put(aa, "error_message", try textValue(aa, em));
+        }
+        if (rr.output) |o| {
+            const text = (try textValue(aa, o)).string;
+            const out = if (max_output) |max| truncateUtf8(text, max) else text;
+            try res_obj.put(aa, "output", .{ .string = out });
+        }
+        try resources_arr.append(.{ .object = res_obj });
+    }
+    return resources_arr;
+}
+
+fn nodeJson(aa: std.mem.Allocator) !?std.json.Value {
+    const node = node_info.getNodeInfo(aa) catch return null;
+    const node_json = try aa.print("{f}", .{std.json.fmt(node, .{})});
+    const node_parsed = try std.json.parseFromSlice(std.json.Value, aa, node_json, .{});
+    return try cloneJsonValue(aa, node_parsed.value);
 }
 
 fn buildCallbackBody(allocator: std.mem.Allocator, event_data: []const u8, status: []const u8, err_msg: ?[]const u8, err_detail: ?[]const u8, prov_result: ?*const provision.ProvisionResult) ![]const u8 {
@@ -329,55 +311,17 @@ fn buildCallbackBody(allocator: std.mem.Allocator, event_data: []const u8, statu
         try result.put(aa, "error", .{ .string = msg });
     }
     if (err_detail) |detail| {
-        try result.put(aa, "error_message", .{ .string = detail });
+        try result.put(aa, "error_message", try textValue(aa, detail));
     }
 
     if (prov_result) |pr| {
-        try result.put(aa, "executed", .{ .integer = @intCast(pr.executed_count) });
-        try result.put(aa, "updated", .{ .integer = @intCast(pr.updated_count) });
-        try result.put(aa, "skipped", .{ .integer = @intCast(pr.skipped_count) });
-        try result.put(aa, "failed", .{ .integer = @intCast(pr.failed_count) });
-        try result.put(aa, "duration_ms", .{ .integer = pr.duration_ms });
-
-        var resources_arr = std.json.Array.init(aa);
-        for (pr.resource_results.items) |rr| {
-            var res_obj: std.json.ObjectMap = .empty;
-            try res_obj.put(aa, "type", .{ .string = rr.type_name });
-            try res_obj.put(aa, "name", .{ .string = rr.name });
-            if (rr.phase) |phase_name| {
-                try res_obj.put(aa, "phase", .{ .string = phase_name });
-            }
-            try res_obj.put(aa, "action", .{ .string = rr.action });
-            try res_obj.put(aa, "updated", .{ .bool = rr.was_updated });
-            if (rr.skipped) {
-                try res_obj.put(aa, "skipped", .{ .bool = true });
-            }
-            if (rr.skip_reason) |sr| {
-                try res_obj.put(aa, "skip_reason", .{ .string = sr });
-            }
-            if (rr.error_name) |en| {
-                try res_obj.put(aa, "error", .{ .string = en });
-            }
-            if (rr.error_message) |em| {
-                try res_obj.put(aa, "error_message", .{ .string = em });
-            }
-            if (rr.output) |o| {
-                try res_obj.put(aa, "output", .{ .string = o });
-            }
-            try resources_arr.append(.{ .object = res_obj });
-        }
-        try result.put(aa, "resources", .{ .array = resources_arr });
+        try putSummary(aa, &result, pr);
+        try result.put(aa, "resources", .{ .array = try resourcesJson(aa, pr, null) });
     }
 
     try obj.put(aa, "result", .{ .object = result });
 
-    const node = node_info.getNodeInfo(aa) catch null;
-    if (node) |n| {
-        const node_json = try aa.print("{f}", .{std.json.fmt(n, .{})});
-        const node_parsed = try std.json.parseFromSlice(std.json.Value, aa, node_json, .{});
-        const node_clone = try cloneJsonValue(aa, node_parsed.value);
-        try obj.put(aa, "node", node_clone);
-    }
+    if (try nodeJson(aa)) |node| try obj.put(aa, "node", node);
 
     const body = try aa.print("{f}", .{std.json.fmt(std.json.Value{ .object = obj }, .{})});
     return try allocator.dupe(u8, body);
@@ -412,7 +356,7 @@ fn cloneJsonValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json
     };
 }
 
-fn sendCallback(agent: *Agent, key: ?State.Key, callback_url: []const u8, event_data: []const u8, status: []const u8, err_msg: ?[]const u8, err_detail: ?[]const u8, prov_result: ?*const provision.ProvisionResult) void {
+fn sendCallback(agent: *Agent, callback_ref: []const u8, event_data: []const u8, status: []const u8, err_msg: ?[]const u8, err_detail: ?[]const u8, prov_result: ?*const provision.ProvisionResult) void {
     const allocator = agent.allocator;
     const body = buildCallbackBody(allocator, event_data, status, err_msg, err_detail, prov_result) catch |err| {
         std.debug.print("[agent] failed to build callback body: {}\n", .{err});
@@ -420,52 +364,28 @@ fn sendCallback(agent: *Agent, key: ?State.Key, callback_url: []const u8, event_
     };
     defer allocator.free(body);
 
-    const callback = State.Callback{ .url = callback_url, .body = body };
-    if (key) |k| agent.state.?.save(allocator, k, callback) catch |err| {
-        std.debug.print("[agent] cannot persist callback: {}, trying direct delivery\n", .{err});
-        _ = postCallback(agent, callback, key, .initial);
+    const callback_url = agent.origin.resolve(allocator, callback_ref) catch |err| {
+        std.debug.print("[agent] invalid callback URL: {}\n", .{err});
         return;
     };
-    agent.deliver(callback, key, .initial);
-}
-
-const Attempt = enum { initial, replay };
-
-fn callbackDisposition(status: u16) enum { acknowledge, retry, archive } {
-    return switch (status) {
-        200...299 => .acknowledge,
-        408, 429, 500...599 => .retry,
-        else => .archive,
-    };
-}
-
-fn postCallback(agent: *Agent, callback: State.Callback, key: ?State.Key, attempt: Attempt) ?u16 {
-    const allocator = agent.allocator;
-    const callback_url = callback.url;
-    const tls_auth = agent.tls_auth;
-
-    // Use mTLS if callback host matches endpoint host
-    const use_tls_auth = originMatches(callback_url, agent.endpoint);
+    defer allocator.free(callback_url);
     const cfg = http.Config{
-        .max_timeout_s = if (attempt == .initial) AGENT_CALLBACK_TIMEOUT_S else REPLAY_TIMEOUT_S,
-        .client_cert = if (use_tls_auth) tls_auth.cert else null,
-        .client_key = if (use_tls_auth) tls_auth.key else null,
-        .retry = .{ .max_attempts = if (attempt == .initial) 3 else 1, .initial_backoff_ms = 1000 },
+        .max_timeout_s = AGENT_CALLBACK_TIMEOUT_S,
+        .origin = agent.origin,
+        .retry = .{ .max_attempts = 3, .initial_backoff_ms = 1000 },
     };
     var client = http.Client.init(allocator, cfg) catch |err| {
         std.debug.print("[agent] failed to init HTTP client: {}\n", .{err});
-        return null;
+        return;
     };
     defer client.deinit();
 
     var headers = std.StringHashMap([]const u8).init(allocator);
     defer headers.deinit();
-    headers.put("Content-Type", "application/json") catch return null;
-    if (key) |*k| headers.put("Idempotency-Key", k) catch return null;
+    headers.put("Content-Type", "application/json") catch return;
     var req = http.Request.init(.POST, callback_url);
-    req.body = callback.body;
+    req.body = body;
     req.headers = headers;
-    req.follow_redirects = key == null;
 
     var resp = client.request(req) catch |err| {
         std.debug.print("[agent] callback POST failed: {}\n", .{err});
@@ -473,19 +393,18 @@ fn postCallback(agent: *Agent, callback: State.Callback, key: ?State.Key, attemp
             var detail_buf: [1024]u8 = undefined;
             std.debug.print("[agent]   {s}\n", .{http.redactPassword(callback_url, detail, &detail_buf)});
         }
-        return null;
+        return;
     };
     defer resp.deinit();
 
     std.debug.print("[agent] callback response: {d}\n", .{resp.status});
-    return resp.status;
 }
 
 // -- WebSocket mode --
 
-fn runSseMode(agent: *Agent, heartbeat: bool) void {
+fn runWsMode(agent: *Agent) void {
     const allocator = agent.allocator;
-    const endpoint = agent.endpoint;
+    const endpoint = agent.origin.endpoint;
     const node_name = agent.node_name;
     // Convert http(s) URL to ws(s) URL
     const ws_endpoint = blk: {
@@ -502,10 +421,15 @@ fn runSseMode(agent: *Agent, heartbeat: bool) void {
     const display_endpoint = http.maskUrlPassword(ws_endpoint, &endpoint_buf);
     std.debug.print("[agent] node={s}, connecting to {s}\n", .{ node_name, display_endpoint });
 
+    var recent: RecentResults = .empty;
+    defer {
+        for (recent.values()) |bytes| allocator.free(bytes);
+        recent.deinit(allocator);
+    }
     var backoff_ms: u64 = INITIAL_BACKOFF_MS;
     while (true) {
-        agent.retryPending();
-        wsConnect(agent, ws_endpoint, heartbeat) catch {
+        wsConnect(agent, ws_endpoint, &recent) catch |err| {
+            std.debug.print("[agent] websocket: {}\n", .{err});
             std.debug.print("[agent] reconnecting in {d}ms...\n", .{backoff_ms});
             global_io.io().sleep(.fromNanoseconds(backoff_ms * std.time.ns_per_ms), .awake) catch {};
             backoff_ms = @min(backoff_ms * 2, MAX_BACKOFF_MS);
@@ -517,12 +441,9 @@ fn runSseMode(agent: *Agent, heartbeat: bool) void {
     }
 }
 
-fn wsConnect(agent: *Agent, endpoint: []const u8, heartbeat: bool) !void {
+fn wsConnect(agent: *Agent, endpoint: []const u8, recent: *RecentResults) !void {
     const allocator = agent.allocator;
     const node_name = agent.node_name;
-    const tls_auth = agent.tls_auth;
-    const curl = @import("../curl.zig");
-    const io = global_io.io();
     const handle = curl.curl_easy_init() orelse return error.ConnectionFailed;
     defer curl.curl_easy_cleanup(handle);
 
@@ -542,17 +463,7 @@ fn wsConnect(agent: *Agent, endpoint: []const u8, heartbeat: bool) !void {
     _ = curl.curl_easy_setopt(handle, .CURLOPT_TCP_KEEPIDLE, @as(c_long, 60));
     _ = curl.curl_easy_setopt(handle, .CURLOPT_TCP_KEEPINTVL, @as(c_long, 15));
 
-    // mTLS client certificate
-    if (tls_auth.cert) |cert| {
-        const cert_z = try allocator.dupeSentinel(u8, cert, 0);
-        defer allocator.free(cert_z);
-        _ = curl.curl_easy_setopt(handle, .CURLOPT_SSLCERT, cert_z.ptr);
-    }
-    if (tls_auth.key) |key| {
-        const key_z = try allocator.dupeSentinel(u8, key, 0);
-        defer allocator.free(key_z);
-        _ = curl.curl_easy_setopt(handle, .CURLOPT_SSLKEY, key_z.ptr);
-    }
+    try agent.origin.applyTls(allocator, handle);
 
     // Custom headers
     var headers: ?*curl.curl_slist = null;
@@ -565,10 +476,17 @@ fn wsConnect(agent: *Agent, endpoint: []const u8, heartbeat: bool) !void {
     const arch_header = try allocator.print("X-Hola-Arch: {s}\x00", .{node_info.getCpuArch()});
     defer allocator.free(arch_header);
     headers = curl.curl_slist_append(headers, @ptrCast(arch_header.ptr));
+    // v2 needs durable state. Without it, connect like an older agent so the hub uses v1.
+    if (agent.state != null) headers = curl.curl_slist_append(headers, PROTOCOL_HEADER ++ ": " ++ PROTOCOL_VERSION);
     if (headers) |h| {
         _ = curl.curl_easy_setopt(handle, .CURLOPT_HTTPHEADER, h);
     }
     defer if (headers) |h| curl.curl_slist_free_all(h);
+
+    // Set when the hub echoes X-Hola-Protocol: 2 in the 101 response.
+    var hub_v2 = false;
+    _ = curl.curl_easy_setopt(handle, .CURLOPT_HEADERFUNCTION, @as(*const fn ([*]const u8, usize, usize, *anyopaque) callconv(.c) usize, @ptrCast(&protocolHeaderCallback)));
+    _ = curl.curl_easy_setopt(handle, .CURLOPT_HEADERDATA, @as(*anyopaque, @ptrCast(&hub_v2)));
 
     // Connect-only WebSocket mode: perform() completes the handshake and
     // returns; we then drive the connection with curl_ws_recv/curl_ws_send.
@@ -583,23 +501,26 @@ fn wsConnect(agent: *Agent, endpoint: []const u8, heartbeat: bool) !void {
         return error.ConnectionFailed;
     }
 
+    const v2 = hub_v2 and agent.state != null;
+    const heartbeat = v2 or agent.v1_heartbeat;
     var sockfd: curl.curl_socket_t = curl.CURL_SOCKET_BAD;
     if (curl.curl_easy_getinfo(handle, .CURLINFO_ACTIVESOCKET, &sockfd) != .CURLE_OK or sockfd == curl.CURL_SOCKET_BAD) {
         std.debug.print("[agent] failed to get WebSocket socket\n", .{});
         return error.ConnectionFailed;
     }
 
-    std.debug.print("[agent] WebSocket connected, receiving frames\n", .{});
+    var session = WsSession{ .agent = agent, .conn = .{ .handle = handle, .sockfd = sockfd }, .recent = recent };
+    defer session.unacked.deinit(allocator);
+    if (v2) try session.hello();
+    std.debug.print("[agent] WebSocket connected (protocol {s})\n", .{if (v2) "v2" else "v1"});
 
     // Reassembly buffer: a message may span multiple recv chunks and frames.
     var msg_buf = std.ArrayList(u8).empty;
     defer msg_buf.deinit(allocator);
 
-    var last_rx: i64 = std.Io.Timestamp.now(io, .real).toMilliseconds();
-    var last_ping: i64 = last_rx;
-
+    var last_rx = nowMs();
+    var last_ping = last_rx;
     while (true) {
-        agent.retryPending();
         // Drain everything curl has buffered before waiting in poll: with TLS,
         // decrypted data can sit in curl's buffers while the socket itself is
         // not readable.
@@ -613,7 +534,7 @@ fn wsConnect(agent: *Agent, endpoint: []const u8, heartbeat: bool) !void {
                 std.debug.print("[agent] WebSocket recv error: {s}\n", .{std.mem.span(curl.curl_easy_strerror(recv_rc))});
                 return error.ConnectionFailed;
             }
-            last_rx = std.Io.Timestamp.now(io, .real).toMilliseconds();
+            last_rx = nowMs();
 
             const m = meta orelse continue :drain;
             const flags: c_uint = @bitCast(m.flags);
@@ -633,29 +554,24 @@ fn wsConnect(agent: *Agent, endpoint: []const u8, heartbeat: bool) !void {
 
             // Message complete: frame fully consumed and no continuation follows.
             if (m.bytesleft == 0 and (flags & curl.CURLWS_CONT) == 0) {
+                const started = nowMs();
                 if (!std.mem.eql(u8, msg_buf.items, "pong")) {
-                    handleWsMessage(agent, msg_buf.items);
+                    if (v2) try session.receive(msg_buf.items) else handleV1Message(agent, msg_buf.items);
                 }
                 msg_buf.clearRetainingCapacity();
-                // A task can run for minutes inside handleWsMessage; don't
-                // count that time as idle or we'd tear down a live connection.
-                last_rx = std.Io.Timestamp.now(io, .real).toMilliseconds();
-                last_ping = last_rx;
+                last_rx = nowMs();
+                if (last_rx - started >= WS_POLL_TIMEOUT_MS) last_ping = last_rx - WS_PING_INTERVAL_MS;
             }
         }
 
-        const now = std.Io.Timestamp.now(io, .real).toMilliseconds();
-        if (heartbeat and now - last_rx > WS_IDLE_TIMEOUT_MS) {
-            std.debug.print("[agent] no data for {d}s, assuming dead connection\n", .{@divTrunc(now - last_rx, 1000)});
-            return error.ConnectionFailed;
+        const now = nowMs();
+        if (session.unacked.count() > 0 and now - session.unacked.values()[0] >= ACK_TIMEOUT_MS) {
+            std.debug.print("[agent] no ack for {d}s, reconnecting to re-send\n", .{@divTrunc(ACK_TIMEOUT_MS, 1000)});
+            return error.AckTimeout;
         }
+        if (heartbeat and now - last_rx > WS_IDLE_TIMEOUT_MS) return error.ConnectionFailed;
         if (heartbeat and now - last_ping >= WS_PING_INTERVAL_MS) {
-            var sent: usize = 0;
-            const send_rc = curl.curl_ws_send(handle, "ping", 4, &sent, 0, curl.CURLWS_TEXT);
-            if (send_rc != .CURLE_OK and send_rc != .CURLE_AGAIN) {
-                std.debug.print("[agent] WebSocket ping failed: {s}\n", .{std.mem.span(curl.curl_easy_strerror(send_rc))});
-                return error.ConnectionFailed;
-            }
+            try session.conn.sendText("ping");
             last_ping = now;
         }
 
@@ -667,45 +583,200 @@ fn wsConnect(agent: *Agent, endpoint: []const u8, heartbeat: bool) !void {
     }
 }
 
-fn handleWsMessage(agent: *Agent, msg: []const u8) void {
+/// Hubs without protocol v2 push tasks here and take results over HTTP callbacks.
+/// Remove once every hub speaks v2.
+fn handleV1Message(agent: *Agent, msg: []const u8) void {
     const allocator = agent.allocator;
-    // Parse {"type": "task"|"snapshot-task", "data": {...}}
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, msg, .{}) catch |err| {
-        std.debug.print("[agent] failed to parse WS message: {}\n", .{err});
+        std.debug.print("[agent] ignoring invalid WebSocket message: {}\n", .{err});
         return;
     };
     defer parsed.deinit();
-
     if (parsed.value != .object) return;
-    const obj = parsed.value.object;
+    const kind = getStringField(parsed.value.object, "type") orelse return;
+    if (!std.mem.eql(u8, kind, "task") and !std.mem.eql(u8, kind, "snapshot-task")) return;
+    const data = parsed.value.object.get("data") orelse return;
+    const task = allocator.print("{f}", .{std.json.fmt(data, .{})}) catch return;
+    defer allocator.free(task);
+    handleTaskJson(agent, task);
+}
 
-    const msg_type = blk: {
-        if (obj.get("type")) |v| {
-            if (v == .string) break :blk v.string;
+const PROTOCOL_HEADER = "X-Hola-Protocol";
+const PROTOCOL_VERSION = "2";
+
+/// Upper bound for one `done` frame, well under the hub's WebSocket message
+/// limit. Per-resource output is cut to the first cap that fits.
+const MAX_DONE_FRAME_SIZE: usize = 512 * 1024;
+/// File reads fail when they reach the limit, not only when they exceed it.
+const DONE_READ_LIMIT = MAX_DONE_FRAME_SIZE + 1;
+const DONE_OUTPUT_CAPS = [_]usize{ 64 * 1024, 16 * 1024, 4 * 1024, 0 };
+/// A `done` not acked within this long means the link is dead (or the hub
+/// dropped it): reconnect, which re-sends it.
+const ACK_TIMEOUT_MS: i64 = 20_000;
+const HELLO_FRAME = "{\"type\":\"hello\",\"running\":null}";
+const WS_SEND_TIMEOUT_MS: i32 = 30_000;
+
+fn nowMs() i64 {
+    return std.Io.Timestamp.now(global_io.io(), .awake).toMilliseconds();
+}
+
+const RecentResults = std.array_hash_map.Auto(State.Key, []u8);
+const RECENT_RESULTS_LIMIT = 32;
+
+const WsSession = struct {
+    agent: *Agent,
+    conn: WsConn,
+    recent: *RecentResults,
+    unacked: std.array_hash_map.Auto(State.Key, i64) = .empty,
+
+    fn send(self: *WsSession, key: State.Key, bytes: []const u8) !void {
+        try self.conn.sendText(bytes);
+        const slot = try self.unacked.getOrPut(self.agent.allocator, key);
+        if (!slot.found_existing) slot.value_ptr.* = nowMs();
+    }
+
+    fn hello(self: *WsSession) !void {
+        const pending = self.agent.state.?.pending;
+        const io = global_io.io();
+        var it = pending.iterate();
+        while (try it.next(io)) |entry| {
+            if (entry.kind != .file or entry.name.len != @sizeOf(State.Key)) continue;
+            const key = entry.name[0..@sizeOf(State.Key)].*;
+            const frame = try pending.readFileAlloc(io, &key, self.agent.allocator, .limited(DONE_READ_LIMIT));
+            defer self.agent.allocator.free(frame);
+            try self.send(key, frame);
         }
-        break :blk "";
-    };
+        const resent = self.unacked.count();
+        if (resent > 0) std.debug.print("[agent] re-sent {d} result(s)\n", .{resent});
+        try self.conn.sendText(HELLO_FRAME);
+    }
 
-    if (std.mem.eql(u8, msg_type, "task") or std.mem.eql(u8, msg_type, "snapshot-task")) {
-        if (obj.get("data")) |data_val| {
-            const task_json = allocator.print("{f}", .{std.json.fmt(data_val, .{})}) catch return;
-            defer allocator.free(task_json);
-            handleTaskJson(agent, task_json);
+    fn receive(self: *WsSession, msg: []const u8) !void {
+        const allocator = self.agent.allocator;
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, msg, .{}) catch |err| {
+            std.debug.print("[agent] ignoring invalid WebSocket message: {}\n", .{err});
+            return;
+        };
+        defer parsed.deinit();
+        if (parsed.value != .object) return;
+        const obj = parsed.value.object;
+        const kind = getStringField(obj, "type") orelse return;
+        const id = getStringField(obj, "id") orelse return;
+        if (id.len == 0 or id.len > 4096) {
+            std.debug.print("[agent] ignoring message with an invalid id\n", .{});
+            return;
+        }
+        const state = self.agent.state.?;
+        const key = state.runKey(id);
+        if (std.mem.eql(u8, kind, "ack")) {
+            if (self.unacked.orderedRemove(key)) try self.confirm(key);
+            return;
+        }
+        if (!std.mem.eql(u8, kind, "run")) return;
+        if (self.recent.get(key)) |frame| {
+            std.debug.print("[agent] task={s} already handled, resending its result\n", .{id});
+            if (!self.unacked.contains(key)) try state.savePending(key, frame);
+            return self.send(key, frame);
+        }
+        if (try state.readDone(allocator, key, DONE_READ_LIMIT)) |frame| {
+            defer allocator.free(frame);
+            std.debug.print("[agent] task={s} already handled, resending its result\n", .{id});
+            if (!self.unacked.contains(key)) try state.savePending(key, frame);
+            return self.send(key, frame);
+        }
+        const action = getStringField(obj, "action") orelse "unknown";
+        const frame = try self.runTask(obj, key, id, action);
+        defer allocator.free(frame);
+        try state.savePending(key, frame);
+        try self.send(key, frame);
+    }
+
+    fn confirm(self: *WsSession, key: State.Key) !void {
+        const state = self.agent.state.?;
+        if (self.recent.contains(key)) return state.acknowledge(key);
+        const allocator = self.agent.allocator;
+        const frame = try state.pending.readFileAlloc(global_io.io(), &key, allocator, .limited(DONE_READ_LIMIT));
+        errdefer allocator.free(frame);
+        try state.confirmDone(allocator, key, frame);
+        if (self.recent.count() == RECENT_RESULTS_LIMIT) {
+            allocator.free(self.recent.values()[0]);
+            self.recent.orderedRemoveAt(0);
+        }
+        try self.recent.put(allocator, key, frame);
+    }
+
+    fn runTask(self: *WsSession, obj: std.json.ObjectMap, key: State.Key, id: []const u8, action: []const u8) ![]u8 {
+        const allocator = self.agent.allocator;
+        checkDeadline(obj, "deadline") catch |err| {
+            std.debug.print("[agent] task={s} rejected: {s}\n", .{ id, @errorName(err) });
+            return buildDoneFrame(allocator, id, action, false, @errorName(err), null, null);
+        };
+        const script = getStringField(obj, "script") orelse {
+            std.debug.print("[agent] task={s} rejected: missing script\n", .{id});
+            return buildDoneFrame(allocator, id, action, false, "InvalidTask", "missing script", null);
+        };
+        // A crash after side effects but before recording the result must not trigger another run.
+        const unknown = try allocator.print("{f}", .{std.json.fmt(.{ .type = "done", .id = id, .ok = false, .@"error" = "OutcomeUnknown" }, .{})});
+        defer allocator.free(unknown);
+        try self.agent.state.?.savePending(key, unknown);
+        base_resource.clearProvisionErrorDetail();
+        var failure: ?provision.ProvisionResult = null;
+        defer if (failure) |*partial| partial.deinit(allocator);
+        var result = executeScript(self.agent, obj, script, null, &failure) catch |err| {
+            return buildDoneFrame(allocator, id, action, false, @errorName(err), base_resource.getProvisionErrorDetail(), if (failure) |*partial| partial else null);
+        };
+        defer result.deinit(allocator);
+        return buildDoneFrame(allocator, id, action, true, null, null, &result);
+    }
+};
+
+/// A connected WebSocket driven in CONNECT_ONLY mode.
+const WsConn = struct {
+    handle: *curl.CURL,
+    sockfd: curl.curl_socket_t,
+
+    /// Send one text message, waiting for the socket when libcurl can only
+    /// take part of it.
+    fn sendText(self: WsConn, data: []const u8) !void {
+        var off: usize = 0;
+        while (true) {
+            var sent: usize = 0;
+            const rc = curl.curl_ws_send(self.handle, data[off..].ptr, data.len - off, &sent, 0, curl.CURLWS_TEXT);
+            off += sent;
+            if (rc == .CURLE_OK and off >= data.len) return;
+            if (rc != .CURLE_OK and rc != .CURLE_AGAIN) return error.SendFailed;
+            var pfds = [_]std.posix.pollfd{.{ .fd = self.sockfd, .events = std.posix.POLL.OUT, .revents = 0 }};
+            const ready = std.posix.poll(&pfds, WS_SEND_TIMEOUT_MS) catch return error.SendFailed;
+            if (ready == 0) return error.SendFailed;
         }
     }
+};
+
+/// True for a response header line `X-Hola-Protocol: 2`.
+fn isProtocolV2Header(line: []const u8) bool {
+    const colon = std.mem.indexOfScalar(u8, line, ':') orelse return false;
+    if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, line[0..colon], " "), PROTOCOL_HEADER)) return false;
+    return std.mem.eql(u8, std.mem.trim(u8, line[colon + 1 ..], " \t\r\n"), PROTOCOL_VERSION);
+}
+
+fn protocolHeaderCallback(ptr: [*]const u8, size: usize, nmemb: usize, userdata: *anyopaque) callconv(.c) usize {
+    const len = size * nmemb;
+    const hub_v2: *bool = @ptrCast(@alignCast(userdata));
+    if (std.mem.startsWith(u8, ptr[0..len], "HTTP/")) hub_v2.* = false;
+    if (isProtocolV2Header(ptr[0..len])) hub_v2.* = true;
+    return len;
 }
 
 // -- Watch (polling) mode --
 
 fn runWatchMode(agent: *Agent, interval_s: u32) void {
-    const endpoint = agent.endpoint;
+    const endpoint = agent.origin.endpoint;
     const node_name = agent.node_name;
     var endpoint_buf: [512]u8 = undefined;
     const display_endpoint = http.maskUrlPassword(endpoint, &endpoint_buf);
     std.debug.print("[agent] watch mode, node={s}, polling {s} every {d}s\n", .{ node_name, display_endpoint, interval_s });
 
     while (true) {
-        agent.retryPending();
         pollOnce(agent);
         global_io.io().sleep(.fromNanoseconds(@as(u64, interval_s) * std.time.ns_per_s), .awake) catch {};
     }
@@ -713,14 +784,9 @@ fn runWatchMode(agent: *Agent, interval_s: u32) void {
 
 fn pollOnce(agent: *Agent) void {
     const allocator = agent.allocator;
-    const endpoint = agent.endpoint;
+    const endpoint = agent.origin.endpoint;
     const node_name = agent.node_name;
-    const tls_auth = agent.tls_auth;
-    const cfg = http.Config{
-        .max_timeout_s = AGENT_POLL_TIMEOUT_S,
-        .client_cert = tls_auth.cert,
-        .client_key = tls_auth.key,
-    };
+    const cfg = http.Config{ .max_timeout_s = AGENT_POLL_TIMEOUT_S, .origin = agent.origin };
     var client = http.Client.init(allocator, cfg) catch |err| {
         std.debug.print("[agent] failed to init HTTP client: {}\n", .{err});
         return;
@@ -754,6 +820,12 @@ fn pollOnce(agent: *Agent) void {
         return;
     }
 
+    if (resp.status == 204) return;
+    const uri = std.Uri.parse(endpoint) catch return;
+    if (std.mem.endsWith(u8, uri.path.percent_encoded, ".rb")) {
+        runTaskWithCallback(agent, "{}", .empty, endpoint, resp.body, agent.default_callback);
+        return;
+    }
     if (resp.body.len == 0) return;
 
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, resp.body, .{}) catch |err| {
@@ -804,19 +876,24 @@ pub fn run(allocator: std.mem.Allocator, iter: *std.process.Args.Iterator) !void
     const node_name = res.args.@"node-name" orelse getDefaultNodeName(allocator);
     const default_callback = res.args.callback;
     const interval = res.args.interval orelse DEFAULT_WATCH_INTERVAL;
-    const tls_auth = TlsClientAuth{
+    const origin = http.Origin{
+        .endpoint = endpoint,
         .cert = res.args.@"client-cert",
         .key = res.args.@"client-key",
     };
     // Fail fast (with a specific reason) if cert/key aren't readable by us;
     // libcurl would otherwise report only a generic "unable to set private
     // key file". Message is already printed inside the helper.
-    http.validateClientAuthFiles(tls_auth.cert, tls_auth.key) catch std.process.exit(1);
+    http.validateClientAuthFiles(origin.cert, origin.key) catch std.process.exit(1);
 
-    const ws_heartbeat = res.args.@"ws-heartbeat" != 0;
-
-    const state: ?State = if (global_io.getEnv("HOME") == null and global_io.getEnv("XDG_STATE_HOME") == null) blk: {
-        std.debug.print("[agent] HOME and XDG_STATE_HOME are unset, only tasks without task_id will run\n", .{});
+    const mode = res.args.mode orelse "ws";
+    const watch = std.mem.eql(u8, mode, "watch");
+    if (!watch and !std.mem.eql(u8, mode, "ws") and !std.mem.eql(u8, mode, "sse")) {
+        try printHelp("Valid modes: ws, watch");
+        std.process.exit(1);
+    }
+    const state: ?State = if (watch) null else if (global_io.getEnv("HOME") == null and global_io.getEnv("XDG_STATE_HOME") == null) blk: {
+        std.debug.print("[agent] HOME and XDG_STATE_HOME are unset, using WebSocket v1 without recovery\n", .{});
         break :blk null;
     } else State.open(allocator, endpoint, node_name) catch |err| {
         if (err == error.WouldBlock) {
@@ -829,22 +906,13 @@ pub fn run(allocator: std.mem.Allocator, iter: *std.process.Args.Iterator) !void
     defer if (state) |s| s.close();
     var agent = Agent{
         .allocator = allocator,
-        .endpoint = endpoint,
+        .origin = origin,
         .node_name = node_name,
         .default_callback = default_callback,
-        .tls_auth = tls_auth,
         .state = state,
+        .v1_heartbeat = res.args.@"ws-heartbeat" != 0,
     };
-    const agent_mode = res.args.mode orelse "ws";
-    if (std.mem.eql(u8, agent_mode, "ws") or std.mem.eql(u8, agent_mode, "sse")) {
-        runSseMode(&agent, ws_heartbeat);
-    } else if (std.mem.eql(u8, agent_mode, "watch")) {
-        runWatchMode(&agent, interval);
-    } else {
-        std.debug.print("Invalid mode: {s}\n", .{agent_mode});
-        std.debug.print("Valid modes: ws, watch\n", .{});
-        return error.InvalidMode;
-    }
+    if (watch) runWatchMode(&agent, interval) else runWsMode(&agent);
 }
 
 fn printHelp(reason: ?[]const u8) !void {
@@ -868,55 +936,36 @@ fn printHelp(reason: ?[]const u8) !void {
         \\  -c, --callback URL       Default callback URL (overridden by event payload)
         \\      --client-cert PATH   Client certificate for mTLS (PEM)
         \\      --client-key PATH    Client private key for mTLS (PEM)
-        \\      --ws-heartbeat       Enable app-level heartbeat: send "ping" every 30s and drop
-        \\                           the connection after 90s without any inbound data. Requires
-        \\                           the hub to auto-reply "pong" (e.g. Durable Object
-        \\                           setWebSocketAutoResponse). Off by default: without it, dead
-        \\                           connections are only detected by TCP keepalive / send errors.
+        \\      --ws-heartbeat       Enable heartbeats with a v1 hub that replies "pong"
         \\
-        \\Task JSON Format:
+        \\WebSocket mode uses protocol v2 when the hub echoes X-Hola-Protocol: 2, and
+        \\v1 otherwise. With v2, results return over the socket and --callback is unused.
+        \\Watch accepts a .rb URL or a JSON task or array.
+        \\Relative script and callback URLs resolve against the endpoint. Same-origin
+        \\requests reuse HTTP Basic and mTLS credentials.
+        \\
+        \\Watch task JSON:
         \\  {"url": "https://r2.example.com/task.rb", "phase": "deploy", "callback": "https://example.com/done", ...}
         \\
         \\  - url       (required) Provision script URL
-        \\  - task_id   Unique non-empty string for one-off tasks with durable recovery.
-        \\              Omit for recurring tasks. The id field never enables deduplication.
-        \\              Set XDG_STATE_HOME to a writable directory if HOME is unset.
         \\  - phase     (optional) Execute only this provisioning phase
         \\  - callback  (optional) Callback URL for this task (overrides --callback)
         \\  - ...       All other fields are passed through to callback
         \\
         \\Callback POST Body:
         \\  Original fields (minus url/callback/secrets) + result + node info
-        \\  Deduplicate by Idempotency-Key and return 2xx even for repeats.
-        \\  {"task_id": "abc", "result": {"status": "ok"}, "node": {"hostname": "...", ...}}
+        \\  {"id": "abc", "result": {"status": "ok"}, "node": {"hostname": "...", ...}}
         \\
         \\WebSocket Mode (default):
-        \\  hola agent https://hub.example.com/nodes/mynode/events
-        \\  hola agent --node-name web-01 https://hub.example.com/nodes/web-01/events
+        \\  hola agent wss://hub.example.com/connect
+        \\  hola agent --node-name web-01 wss://hub.example.com/connect
         \\
         \\Watch Mode:
+        \\  hola agent --mode watch https://example.com/setup.rb
         \\  hola agent --mode watch https://worker.example.com/pending
         \\  hola agent --mode watch --interval 30 --node-name db-01 https://worker.example.com/pending
         \\
     );
-}
-
-test "callback replay only retries transient HTTP responses" {
-    for ([_]u16{ 200, 204, 299 }) |status| try std.testing.expectEqual(.acknowledge, callbackDisposition(status));
-    for ([_]u16{ 408, 429, 500, 503, 599 }) |status| try std.testing.expectEqual(.retry, callbackDisposition(status));
-    for ([_]u16{ 301, 400, 401, 403, 404, 410 }) |status| try std.testing.expectEqual(.archive, callbackDisposition(status));
-}
-
-test "resident id never opts into task recovery" {
-    var obj: std.json.ObjectMap = .empty;
-    defer obj.deinit(std.testing.allocator);
-    try std.testing.expect(taskId(obj) == null);
-    try obj.put(std.testing.allocator, "id", .{ .string = "file:deploy" });
-    try std.testing.expect(taskId(obj) == null);
-    try obj.put(std.testing.allocator, "task_id", .{ .string = "" });
-    try std.testing.expect(taskId(obj) == null);
-    try obj.put(std.testing.allocator, "task_id", .{ .string = "primary" });
-    try std.testing.expectEqualStrings("primary", taskId(obj).?);
 }
 
 test "buildCallbackBody with ProvisionResult" {
@@ -1000,30 +1049,104 @@ test "buildCallbackBody with ProvisionResult" {
     allocator.free(skip2);
 }
 
-test "originMatches same origin" {
-    try std.testing.expect(originMatches("https://hub.example.com/events", "https://hub.example.com/callback"));
+test "isProtocolV2Header" {
+    try std.testing.expect(isProtocolV2Header("X-Hola-Protocol: 2\r\n"));
+    try std.testing.expect(isProtocolV2Header("x-hola-protocol:2\r\n"));
+    try std.testing.expect(!isProtocolV2Header("X-Hola-Protocol: 1\r\n"));
+    try std.testing.expect(!isProtocolV2Header("X-Hola-Node: 2\r\n"));
+    try std.testing.expect(!isProtocolV2Header("HTTP/1.1 101 Switching Protocols\r\n"));
 }
 
-test "originMatches implicit vs explicit port 443" {
-    try std.testing.expect(originMatches("https://hub.example.com/a", "https://hub.example.com:443/b"));
+test "truncateUtf8 keeps whole code points" {
+    try std.testing.expectEqualStrings("abc", truncateUtf8("abc", 10));
+    try std.testing.expectEqualStrings("ab", truncateUtf8("abcd", 2));
+    // "é" is 2 bytes: cutting in the middle drops it whole.
+    try std.testing.expectEqualStrings("a", truncateUtf8("a\xc3\xa9", 2));
+    try std.testing.expectEqualStrings("a\xc3\xa9", truncateUtf8("a\xc3\xa9b", 3));
 }
 
-test "originMatches wss equals https" {
-    try std.testing.expect(originMatches("wss://hub.example.com:443/ws", "https://hub.example.com/callback"));
+test "buildDoneFrame puts status at the top level and caps output" {
+    const allocator = std.testing.allocator;
+
+    var resource_results = std.ArrayList(provision.ResourceResult).empty;
+    defer resource_results.deinit(allocator);
+    const big = try allocator.alloc(u8, DONE_OUTPUT_CAPS[0] + 100);
+    defer allocator.free(big);
+    @memset(big, 'x');
+    try resource_results.append(allocator, .{
+        .type_name = "execute",
+        .name = "migrate",
+        .action = "run",
+        .was_updated = false,
+        .skipped = false,
+        .skip_reason = null,
+        .error_name = "CommandFailed",
+        .output = big,
+    });
+    var prov_result = provision.ProvisionResult{
+        .executed_count = 1,
+        .updated_count = 0,
+        .skipped_count = 0,
+        .failed_count = 1,
+        .duration_ms = 7,
+        .resource_results = resource_results,
+    };
+
+    const frame = try buildDoneFrame(allocator, "demo:1:prepare:i-a:x", "deploy", false, "ProvisionFailed", "migrate exited 1", &prov_result);
+    defer allocator.free(frame);
+    try std.testing.expect(frame.len <= MAX_DONE_FRAME_SIZE);
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, frame, .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try std.testing.expectEqualStrings("done", obj.get("type").?.string);
+    try std.testing.expectEqualStrings("demo:1:prepare:i-a:x", obj.get("id").?.string);
+    try std.testing.expectEqual(false, obj.get("ok").?.bool);
+    try std.testing.expectEqualStrings("ProvisionFailed", obj.get("error").?.string);
+    try std.testing.expectEqualStrings("migrate exited 1", obj.get("error_detail").?.string);
+    try std.testing.expectEqual(@as(i64, 1), obj.get("summary").?.object.get("failed").?.integer);
+    const res = obj.get("resources").?.array.items[0].object;
+    try std.testing.expectEqual(DONE_OUTPUT_CAPS[0], res.get("output").?.string.len);
+    try std.testing.expect(obj.get("result") == null);
 }
 
-test "originMatches different port" {
-    try std.testing.expect(!originMatches("https://hub.example.com/a", "https://hub.example.com:8443/b"));
-}
+test "buildDoneFrame shrinks output to fit the frame budget" {
+    const allocator = std.testing.allocator;
 
-test "originMatches https vs http" {
-    try std.testing.expect(!originMatches("https://hub.example.com/a", "http://hub.example.com/b"));
-}
+    // 12 resources x 64 KiB of raw output would be ~768 KiB.
+    var resource_results = std.ArrayList(provision.ResourceResult).empty;
+    defer resource_results.deinit(allocator);
+    const big = try allocator.alloc(u8, 100 * 1024);
+    defer allocator.free(big);
+    @memset(big, 'x');
+    for (0..12) |_| {
+        try resource_results.append(allocator, .{
+            .type_name = "execute",
+            .name = "step",
+            .action = "run",
+            .was_updated = true,
+            .skipped = false,
+            .skip_reason = null,
+            .error_name = null,
+            .output = big,
+        });
+    }
+    var prov_result = provision.ProvisionResult{
+        .executed_count = 12,
+        .updated_count = 12,
+        .skipped_count = 0,
+        .failed_count = 0,
+        .duration_ms = 1,
+        .resource_results = resource_results,
+    };
 
-test "originMatches different host" {
-    try std.testing.expect(!originMatches("https://a.example.com/x", "https://b.example.com/x"));
-}
+    const frame = try buildDoneFrame(allocator, "id", "deploy", true, null, null, &prov_result);
+    defer allocator.free(frame);
+    try std.testing.expect(frame.len <= MAX_DONE_FRAME_SIZE);
 
-test "originMatches invalid url" {
-    try std.testing.expect(!originMatches("not-a-url", "https://hub.example.com/x"));
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, frame, .{});
+    defer parsed.deinit();
+    const res = parsed.value.object.get("resources").?.array.items;
+    try std.testing.expectEqual(@as(usize, 12), res.len);
+    try std.testing.expectEqual(DONE_OUTPUT_CAPS[1], res[0].object.get("output").?.string.len);
 }

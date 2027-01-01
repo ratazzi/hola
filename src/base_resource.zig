@@ -167,9 +167,20 @@ pub fn recordCommandTimeoutOutput(seconds: u32, stdout: []const u8, stderr: []co
 
 fn copyCommandOutput(destination: []u8, input: []const u8) usize {
     const trimmed = std.mem.trim(u8, input, &std.ascii.whitespace);
-    const copy_len = @min(destination.len, trimmed.len);
+    var copy_len = @min(destination.len, trimmed.len);
+    // Do not cut a UTF-8 sequence in half: results are serialized as JSON strings.
+    if (copy_len < trimmed.len) {
+        while (copy_len > 0 and (trimmed[copy_len] & 0xC0) == 0x80) copy_len -= 1;
+    }
     @memcpy(destination[0..copy_len], trimmed[0..copy_len]);
     return copy_len;
+}
+
+test "copyCommandOutput keeps whole code points" {
+    var buf: [4]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 3), copyCommandOutput(&buf, "\u{4f60}\u{597d}"));
+    try std.testing.expectEqualStrings("\u{4f60}", buf[0..3]);
+    try std.testing.expectEqual(@as(usize, 4), copyCommandOutput(&buf, " abcdef"));
 }
 
 fn storeCommandDiagnostic(term: ?std.process.Child.Term, timeout_s: ?u32, stdout: []const u8, stderr: []const u8) void {

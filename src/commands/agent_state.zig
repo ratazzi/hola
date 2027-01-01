@@ -3,7 +3,6 @@ const global_io = @import("../global_io.zig");
 const XDG = @import("../xdg.zig").XDG;
 const State = @This();
 pub const Key = [64]u8;
-pub const Callback = struct { url: []const u8, body: []const u8 };
 
 scope: Key,
 tasks: std.Io.Dir,
@@ -22,7 +21,10 @@ pub fn open(allocator: std.mem.Allocator, endpoint: []const u8, node: []const u8
     const io = global_io.io();
     const home = try XDG.init(allocator).getStateHome();
     defer allocator.free(home);
-    const scope = digest(endpoint, node);
+    // The prefix keeps these frames apart from state written by older versions.
+    const v2_endpoint = try allocator.print("ws-v2:{s}", .{endpoint});
+    defer allocator.free(v2_endpoint);
+    const scope = digest(v2_endpoint, node);
     const path = try std.fs.path.join(allocator, &.{ home, "agent", &scope });
     defer allocator.free(path);
     const tasks = try std.Io.Dir.cwd().createDirPathOpen(io, path, .{ .permissions = .fromMode(0o700) });
@@ -40,56 +42,48 @@ pub fn close(self: State) void {
     self.tasks.close(io);
 }
 
-/// An empty marker means execution may have started. Never infer that a retry is safe.
-pub fn claim(self: State, id: []const u8) !?Key {
-    const io = global_io.io();
-    const key = digest(&self.scope, id);
-    const file = self.tasks.createFile(io, &key, .{ .exclusive = true, .permissions = .fromMode(0o600) }) catch |err| switch (err) {
-        error.PathAlreadyExists => {
-            const stat = try self.tasks.statFile(io, &key, .{});
-            if (stat.size == 0) std.debug.print("[agent] task={s} outcome unknown, refusing to rerun\n", .{id});
-            return null;
-        },
-        else => return err,
-    };
-    defer file.close(io);
-    try file.sync(io);
-    return key;
+pub fn savePending(self: State, key: Key, bytes: []const u8) !void {
+    try writeAtomic(self.pending, key, bytes);
 }
 
-pub fn complete(self: State, key: Key) !void {
+fn writeAtomic(dir: std.Io.Dir, key: Key, bytes: []const u8) !void {
     const io = global_io.io();
-    const file = try self.tasks.openFile(io, &key, .{ .mode = .write_only });
-    defer file.close(io);
-    try file.writeStreamingAll(io, "done");
-    try file.sync(io);
-}
-
-pub fn save(self: State, allocator: std.mem.Allocator, key: Key, callback: Callback) !void {
-    const io = global_io.io();
-    const bytes = try allocator.print("{f}", .{std.json.fmt(callback, .{})});
-    defer allocator.free(bytes);
-    var tmp = try self.pending.createFileAtomic(io, &key, .{ .permissions = .fromMode(0o600), .replace = true });
+    var tmp = try dir.createFileAtomic(io, &key, .{ .permissions = .fromMode(0o600), .replace = true });
     defer tmp.deinit(io);
     try tmp.file.writeStreamingAll(io, bytes);
     try tmp.file.sync(io);
     try tmp.replace(io);
-    try self.complete(key);
 }
 
-pub fn load(self: State, allocator: std.mem.Allocator, key: Key) !std.json.Parsed(Callback) {
-    const bytes = try self.pending.readFileAlloc(global_io.io(), &key, allocator, .unlimited);
-    defer allocator.free(bytes);
-    return std.json.parseFromSlice(Callback, allocator, bytes, .{ .allocate = .alloc_always });
+pub fn runKey(self: State, id: []const u8) Key {
+    return digest(&self.scope, id);
+}
+
+pub fn readDone(self: State, allocator: std.mem.Allocator, key: Key, limit: usize) !?[]u8 {
+    for ([_]std.Io.Dir{ self.pending, self.tasks }) |dir| {
+        return dir.readFileAlloc(global_io.io(), &key, allocator, .limited(limit)) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+    }
+    return null;
+}
+
+pub fn confirmDone(self: State, allocator: std.mem.Allocator, key: Key, frame: []const u8) !void {
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, frame, .{});
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.InvalidResult;
+    var obj = parsed.value.object;
+    _ = obj.fetchSwapRemove("node");
+    _ = obj.fetchSwapRemove("resources");
+    _ = obj.fetchSwapRemove("error_detail");
+    try obj.put(parsed.arena.allocator(), "truncated", .{ .bool = true });
+    const summary = try allocator.print("{f}", .{std.json.fmt(std.json.Value{ .object = obj }, .{})});
+    defer allocator.free(summary);
+    try writeAtomic(self.tasks, key, summary);
+    try self.acknowledge(key);
 }
 
 pub fn acknowledge(self: State, key: Key) !void {
     try self.pending.deleteFile(global_io.io(), &key);
-}
-
-pub fn archive(self: State, key: Key) !void {
-    const io = global_io.io();
-    const failed = try self.tasks.createDirPathOpen(io, "failed", .{ .permissions = .fromMode(0o700) });
-    defer failed.close(io);
-    try self.pending.rename(&key, failed, &key, io);
 }

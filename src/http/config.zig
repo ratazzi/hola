@@ -8,6 +8,8 @@ const build_options = if (@hasDecl(@import("root"), "build_options")) @import("b
 
 /// HTTP Client Configuration
 pub const Config = struct {
+    /// Credentials and CA bundle for requests to one origin, and the base for "/path" URLs.
+    origin: ?@import("origin.zig") = null,
     /// Connection timeout in milliseconds (for initial connection only)
     timeout_ms: u32 = 30000,
 
@@ -41,12 +43,6 @@ pub const Config = struct {
 
     /// HTTP proxy URL (e.g., "http://proxy.example.com:8080")
     proxy: ?[]const u8 = null,
-
-    /// Client certificate for mTLS (PEM file path)
-    client_cert: ?[]const u8 = null,
-
-    /// Client private key for mTLS (PEM file path)
-    client_key: ?[]const u8 = null,
 
     /// Retry configuration
     retry: RetryConfig = .{},

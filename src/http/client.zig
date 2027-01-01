@@ -116,6 +116,13 @@ pub const Client = struct {
         return error.Unknown;
     }
 
+    fn setUserPassword(self: *Client, handle: *curl.CURL, auth: types.AuthConfig) !void {
+        const username = auth.username orelse return;
+        const userpwd = try self.allocator.print("{s}:{s}\x00", .{ username, auth.password orelse "" });
+        defer self.allocator.free(userpwd);
+        _ = curl.curl_easy_setopt(handle, .CURLOPT_USERPWD, userpwd.ptr);
+    }
+
     /// Setup common curl handle options (URL, method, headers, timeout, SSL, etc.)
     /// Returns header_list that must be freed by caller with curl_slist_free_all
     fn setupCurlHandle(
@@ -126,7 +133,10 @@ pub const Client = struct {
         // URL transformation for S3 protocol
         // Convert s3://bucket/path to https://endpoint/bucket/path
         const protocol = types.Protocol.fromUrl(req.url);
-        const actual_url = if (protocol == .S3 and req.auth != null and req.auth.?.aws_endpoint != null) blk: {
+        const origin = self.config.origin;
+        const actual_url = if (origin != null and std.mem.startsWith(u8, req.url, "/"))
+            try origin.?.resolve(self.allocator, req.url)
+        else if (protocol == .S3 and req.auth != null and req.auth.?.aws_endpoint != null) blk: {
             // Extract bucket and path from s3://bucket/path
             const s3_prefix = "s3://";
             if (std.mem.startsWith(u8, req.url, s3_prefix)) {
@@ -141,8 +151,13 @@ pub const Client = struct {
         };
         defer self.allocator.free(actual_url);
 
-        // URL (must be null-terminated)
-        const url_z = try self.allocator.dupeSentinel(u8, actual_url, 0);
+        const same_origin = if (origin) |o| (protocol == .HTTP or protocol == .HTTPS) and o.matches(actual_url) else false;
+        // An explicit username wins over the origin's credentials.
+        const own_user = if (req.auth) |auth| auth.username != null else false;
+        const basic_url = if (same_origin and !own_user) try origin.?.authenticatedUrl(self.allocator, actual_url) else null;
+        defer if (basic_url) |url| self.allocator.free(url);
+        if (same_origin) try origin.?.applyTls(self.allocator, handle);
+        const url_z = try self.allocator.dupeSentinel(u8, basic_url orelse actual_url, 0);
         defer self.allocator.free(url_z);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_URL, url_z.ptr);
 
@@ -206,7 +221,8 @@ pub const Client = struct {
         }
 
         // Redirects
-        const follow = if (req.follow_redirects) @as(c_long, 1) else @as(c_long, 0);
+        // A redirect can change origins while libcurl retains the client certificate.
+        const follow = if (req.follow_redirects and !(same_origin and origin.?.cert != null)) @as(c_long, 1) else @as(c_long, 0);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_FOLLOWLOCATION, follow);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_MAXREDIRS, @as(c_long, @intCast(req.max_redirects)));
 
@@ -219,34 +235,13 @@ pub const Client = struct {
         _ = curl.curl_easy_setopt(handle, .CURLOPT_SSL_VERIFYPEER, verify_peer);
         _ = curl.curl_easy_setopt(handle, .CURLOPT_SSL_VERIFYHOST, verify_host);
 
-        // mTLS client certificate
-        if (self.config.client_cert) |cert| {
-            const cert_z = try self.allocator.dupeSentinel(u8, cert, 0);
-            defer self.allocator.free(cert_z);
-            _ = curl.curl_easy_setopt(handle, .CURLOPT_SSLCERT, cert_z.ptr);
-        }
-        if (self.config.client_key) |key| {
-            const key_z = try self.allocator.dupeSentinel(u8, key, 0);
-            defer self.allocator.free(key_z);
-            _ = curl.curl_easy_setopt(handle, .CURLOPT_SSLKEY, key_z.ptr);
-        }
-
         // Protocol-specific configuration (reuse protocol variable from URL transformation above)
         switch (protocol) {
             .SFTP, .SCP => {
                 // Both SFTP and SCP use SSH authentication (same configuration)
                 if (req.auth) |auth| {
                     // Username/password for SFTP/SCP
-                    if (auth.username) |username| {
-                        const userpwd_str = if (auth.password) |password|
-                            try self.allocator.print("{s}:{s}", .{ username, password })
-                        else
-                            try self.allocator.print("{s}:", .{username});
-                        defer self.allocator.free(userpwd_str);
-                        const userpwd_z = try self.allocator.dupeSentinel(u8, userpwd_str, 0);
-                        defer self.allocator.free(userpwd_z);
-                        _ = curl.curl_easy_setopt(handle, .CURLOPT_USERPWD, userpwd_z.ptr);
-                    }
+                    try self.setUserPassword(handle, auth);
 
                     // SSH private key
                     if (auth.ssh_private_key) |key_path| {
@@ -292,7 +287,8 @@ pub const Client = struct {
                 }
             },
             .HTTP, .HTTPS => {
-                // HTTP/HTTPS use default settings (already configured above)
+                // Sent as HTTP Basic. An explicit Authorization header takes precedence in libcurl.
+                if (req.auth) |auth| try self.setUserPassword(handle, auth);
             },
         }
 

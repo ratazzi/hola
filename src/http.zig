@@ -16,6 +16,9 @@ pub const Config = config.Config;
 pub const getUserAgent = config.getUserAgent;
 pub const validateClientAuthFiles = config.validateClientAuthFiles;
 
+/// Endpoint whose credentials are reused for same-origin requests.
+pub const Origin = @import("http/origin.zig");
+
 // Re-export client
 pub const client = @import("http/client.zig");
 pub const Client = client.Client;

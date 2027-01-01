@@ -30,6 +30,7 @@ fn recordLastDownloadError(comptime fmt: []const u8, args: anytype) void {
 
 /// Options for single file download
 pub const Options = struct {
+    origin: ?@import("../origin.zig") = null,
     /// HTTP headers
     headers: ?std.StringHashMap([]const u8) = null,
 
@@ -79,7 +80,7 @@ pub fn downloadFile(
     dest_path: []const u8,
     opts: Options,
 ) !Result {
-    const cfg = @import("../config.zig").Config{};
+    const cfg = @import("../config.zig").Config{ .origin = opts.origin };
     var client = try http_client.Client.init(allocator, cfg);
     defer client.deinit();
 

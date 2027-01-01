@@ -1,7 +1,6 @@
 const std = @import("std");
 const clap = @import("clap");
 const provision = @import("../provision.zig");
-const modern_display = @import("../modern_provision_display.zig");
 const http = @import("../http.zig");
 const global_io = @import("../global_io.zig");
 const common = @import("common.zig");
@@ -42,102 +41,39 @@ const parsers = .{
     .PORT = clap.parsers.string,
 };
 
-/// Download a remote script to a temp file, run provision, then clean up.
-/// Accepts both local paths and HTTP(S) URLs.
-/// params_json: optional JSON string to inject as data_bag (agent mode).
-pub const TlsClientAuth = common.TlsClientAuth;
+/// Run a local script, or download it first when the path is an HTTP(S) URL.
+fn runScript(allocator: std.mem.Allocator, cert: ?[]const u8, key: ?[]const u8, options: provision.Options) !provision.ProvisionResult {
+    const path = options.script_path;
+    if (!common.isHttpUrl(path)) return provision.run(allocator, options);
+    var opts = options;
+    opts.origin = .{ .endpoint = path, .cert = cert, .key = key };
+    const body = try common.fetchPrinting(allocator, opts.origin.?, path);
+    defer allocator.free(body);
+    return runDownloaded(allocator, body, opts);
+}
 
-pub fn runScript(allocator: std.mem.Allocator, script_path_or_url: []const u8, output_mode: modern_display.OutputMode, params_json: ?[]const u8, secrets_json: ?[]const u8, tls_auth: TlsClientAuth, phase: ?[]const u8) !provision.ProvisionResult {
-    const is_url = std.mem.startsWith(u8, script_path_or_url, "http://") or
-        std.mem.startsWith(u8, script_path_or_url, "https://");
-
+/// Run a downloaded script from a private temp file, then delete the file.
+pub fn runDownloaded(allocator: std.mem.Allocator, body: []const u8, options: provision.Options) !provision.ProvisionResult {
     const io = global_io.io();
+    const temp_dir = global_io.getEnvOwned(allocator, "TMPDIR") catch
+        try allocator.dupe(u8, "/tmp");
+    defer allocator.free(temp_dir);
 
-    var temp_file_path: ?[]const u8 = null;
-    defer if (temp_file_path) |path| {
-        std.Io.Dir.deleteFileAbsolute(io, path) catch {};
-        allocator.free(path);
-    };
+    var rand_buf: [8]u8 = undefined;
+    io.random(&rand_buf);
+    const rand_hex = std.fmt.bytesToHex(rand_buf, .lower);
+    const temp_file = try allocator.print("{s}/provision-{d}-{s}.rb", .{ temp_dir, std.Io.Timestamp.now(io, .real).toSeconds(), &rand_hex });
+    defer allocator.free(temp_file);
 
-    const script_path = if (is_url) blk: {
-        _ = std.Uri.parse(script_path_or_url) catch |err| {
-            std.debug.print("Error: Invalid URL: {}\n", .{err});
-            return error.InvalidUrl;
-        };
-
-        var url_buf: [512]u8 = undefined;
-        const display_url = http.maskUrlPassword(script_path_or_url, &url_buf);
-
-        std.debug.print("[fetch] Downloading provision script from {s}\n", .{display_url});
-
-        const temp_dir = global_io.getEnvOwned(allocator, "TMPDIR") catch
-            try allocator.dupe(u8, "/tmp");
-        defer allocator.free(temp_dir);
-
-        var rand_buf: [8]u8 = undefined;
-        io.random(&rand_buf);
-        const rand_hex = std.fmt.bytesToHex(rand_buf, .lower);
-        const temp_file = try allocator.print("{s}/provision-{d}-{s}.rb", .{ temp_dir, std.Io.Timestamp.now(io, .real).toSeconds(), &rand_hex });
-        temp_file_path = temp_file;
-
-        const cfg = http.Config{
-            .max_timeout_s = common.PROVISION_FETCH_TIMEOUT_S,
-            .client_cert = tls_auth.cert,
-            .client_key = tls_auth.key,
-        };
-        var client = http.Client.init(allocator, cfg) catch |err| {
-            std.debug.print("\nError: Failed to initialize HTTP client: {}\n", .{err});
-            return error.DownloadFailed;
-        };
-        defer client.deinit();
-
-        const response = client.get(script_path_or_url, null) catch |err| {
-            std.debug.print("\nError: Failed to download provision script: {}\n", .{err});
-            if (http.getLastError()) |detail| {
-                var detail_buf: [1024]u8 = undefined;
-                std.debug.print("  {s}\n", .{http.redactPassword(script_path_or_url, detail, &detail_buf)});
-            }
-            std.debug.print("URL: {s}\n", .{display_url});
-            std.debug.print("\nPossible reasons:\n", .{});
-            std.debug.print("  • URL is not accessible\n", .{});
-            std.debug.print("  • Network connectivity issues\n", .{});
-            std.debug.print("  • Invalid credentials (if using Basic Auth)\n", .{});
-            std.debug.print("  • Client certificate / key unreadable or invalid (if using mTLS)\n", .{});
-            std.debug.print("  • Server returned an error\n", .{});
-            return error.DownloadFailed;
-        };
-        defer {
-            var mut_resp = response;
-            mut_resp.deinit();
-        }
-
-        if (response.status >= 400) {
-            std.debug.print("\nError: Server returned HTTP {d}\n", .{response.status});
-            std.debug.print("URL: {s}\n", .{display_url});
-            return error.DownloadFailed;
-        }
-
-        if (response.status < 200 or response.status >= 300) {
-            std.debug.print("\nError: Unexpected HTTP status {d}\n", .{response.status});
-            std.debug.print("URL: {s}\n", .{display_url});
-            return error.DownloadFailed;
-        }
-
-        const file = try std.Io.Dir.cwd().createFile(io, temp_file, .{ .exclusive = true });
+    const file = try std.Io.Dir.cwd().createFile(io, temp_file, .{ .exclusive = true, .permissions = .fromMode(0o600) });
+    defer std.Io.Dir.cwd().deleteFile(io, temp_file) catch {};
+    {
         defer file.close(io);
-        try file.writeStreamingAll(io, response.body);
-
-        std.debug.print("[fetch] Downloaded to {s}\n", .{temp_file});
-        break :blk temp_file;
-    } else script_path_or_url;
-
-    return try provision.run(allocator, .{
-        .script_path = script_path,
-        .output_mode = output_mode,
-        .phase = phase,
-        .params_json = params_json,
-        .secrets_json = secrets_json,
-    });
+        try file.writeStreamingAll(io, body);
+    }
+    var opts = options;
+    opts.script_path = temp_file;
+    return provision.run(allocator, opts);
 }
 
 pub fn run(allocator: std.mem.Allocator, iter: *std.process.Args.Iterator) !void {
@@ -174,6 +110,7 @@ pub fn run(allocator: std.mem.Allocator, iter: *std.process.Args.Iterator) !void
         .secrets_bag_url = res.args.@"secrets-bag-url",
         .client_cert = res.args.@"client-cert",
         .client_key = res.args.@"client-key",
+        .script = script_path_or_url,
     });
     defer bags.deinit();
 
@@ -201,7 +138,13 @@ pub fn run(allocator: std.mem.Allocator, iter: *std.process.Args.Iterator) !void
         return;
     }
 
-    var result = runScript(allocator, script_path_or_url, output_mode, bags.data_bag, bags.secrets_bag, bags.tls_auth, res.args.phase) catch |err| {
+    var result = runScript(allocator, res.args.@"client-cert", res.args.@"client-key", .{
+        .script_path = script_path_or_url,
+        .output_mode = output_mode,
+        .phase = res.args.phase,
+        .params_json = bags.data_bag,
+        .secrets_json = bags.secrets_bag,
+    }) catch |err| {
         if (err == error.UnknownPhase) std.process.exit(1);
         if (err == error.MRubyException) {
             if (logger.getLogPath()) |log_path| {
