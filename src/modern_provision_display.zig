@@ -332,15 +332,13 @@ pub const ModernProvisionDisplay = struct {
     /// Mark the started resource as unchanged, either because it already was in
     /// the desired state or because it did not run.
     pub fn resourceSkipped(self: *Self, action: []const u8, skip_reason: ?[]const u8) !void {
-        const up_to_date = isUpToDate(skip_reason);
-        if (up_to_date) {
+        if (isUpToDate(skip_reason)) {
             self.up_to_date_count += 1;
         } else {
             self.skipped_count += 1;
         }
 
-        const colors: []const []const u8 = if (up_to_date) &.{ ANSI.DIM, ANSI.GREEN } else &.{ANSI.DIM};
-        self.printResource(colors, "○", action, skip_reason orelse "up to date");
+        self.printResource(&.{ANSI.DIM}, "○", action, skip_reason orelse "up to date");
         self.clearResource();
         try self.flush();
     }
@@ -667,7 +665,7 @@ test "failures expand captured command diagnostics" {
     , t.output.written());
 }
 
-test "unchanged resources are pale green and skipped ones only dim" {
+test "unchanged and skipped resources are dim" {
     const t = try TestDisplay.create(.plain, false);
     defer t.destroy();
     t.display.colorize = true;
@@ -678,7 +676,7 @@ test "unchanged resources are pale green and skipped ones only dim" {
     try t.display.resourceSkipped("create", "skipped due to only_if");
     try std.testing.expectEqualStrings(
         " ▸ [1]  file[/a] action create\n" ++
-            ANSI.DIM ++ ANSI.GREEN ++ " ○ [1]  file[/a] action create (up to date)" ++ ANSI.RESET ++ "\n" ++
+            ANSI.DIM ++ " ○ [1]  file[/a] action create (up to date)" ++ ANSI.RESET ++ "\n" ++
             " ▸ [2]  file[/b] action create\n" ++
             ANSI.DIM ++ " ○ [2]  file[/b] action create (skipped due to only_if)" ++ ANSI.RESET ++ "\n",
         t.output.written(),
